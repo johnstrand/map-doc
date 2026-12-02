@@ -1,0 +1,118 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+jobs:
+  version-check:
+    name: Version Check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR head with history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify assembly version bump in Directory.Build.props
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          extract_version() {
+            sed -n 's/.*<Version>\([0-9]\+\.[0-9]\+\.[0-9]\+\)<\/Version>.*/\1/p' | head -n 1
+          }
+
+          BASE_REF="origin/${{ github.base_ref }}"
+          if git cat-file -e "${BASE_REF}:Directory.Build.props" 2>/dev/null; then
+            BASE_VERSION=$(git show "${BASE_REF}:Directory.Build.props" | extract_version)
+          else
+            BASE_VERSION="0.0.0"
+          fi
+
+          if [ -z "$BASE_VERSION" ]; then
+            echo "::error::Could not parse <Version> from ${BASE_REF}:Directory.Build.props"
+            exit 1
+          fi
+
+          HEAD_VERSION=$(cat Directory.Build.props | extract_version)
+          if [ -z "$HEAD_VERSION" ]; then
+            echo "::error::Could not parse <Version> from Directory.Build.props on PR branch"
+            exit 1
+          fi
+
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$BASE_VERSION"
+          NEXT_MINOR=$((MINOR + 1))
+          if [ "$NEXT_MINOR" -ge 10 ]; then
+            EXPECTED_VERSION="$((MAJOR + 1)).0.0"
+          else
+            EXPECTED_VERSION="${MAJOR}.${NEXT_MINOR}.0"
+          fi
+
+          echo "Base version ($BASE_REF): $BASE_VERSION"
+          echo "PR version:                $HEAD_VERSION"
+          echo "Expected next version:     $EXPECTED_VERSION"
+
+          if [ "$HEAD_VERSION" != "$EXPECTED_VERSION" ]; then
+            echo "::error::Directory.Build.props <Version> must be bumped from $BASE_VERSION to $EXPECTED_VERSION before merging (got $HEAD_VERSION). Run ./scripts/bump-version.ps1 locally and commit."
+            exit 1
+          fi
+
+  unit-tests:
+    name: Unit Tests (SQLite)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Run unit & SQLite tests
+        run: dotnet test --configuration Release --filter "Category!=Integration"
+
+  integration-tests:
+    name: Integration Tests (${{ matrix.provider }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [SqlServer, PostgreSql, MySql]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Run Testcontainers integration tests (${{ matrix.provider }})
+        env:
+          MAPDOC_REQUIRE_DOCKER: "true"
+        run: dotnet test --configuration Release --filter "Provider=${{ matrix.provider }}"
+
+  docker-verify:
+    name: Docker Build Check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Verify Docker image builds
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

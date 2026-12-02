@@ -40,6 +40,23 @@ In `Development`, MapDoc automatically applies SQLite migrations (`mapdoc.dev.db
 dotnet test
 ```
 
+- **Unit & SQLite tests** run unconditionally.
+- **Testcontainers integration tests** (against real **MSSQL**, **PostgreSQL**, and **MySQL** containers) run automatically when a Docker daemon is available, and auto-skip locally if Docker is stopped. Set `MAPDOC_REQUIRE_DOCKER=true` (used in CI) to enforce Docker availability.
+
+## Versioning, Pull Requests & Releases
+
+`master` is a protected branch — all changes go through a Pull Request with required CI checks ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
+- **Version Check**: Enforces bumping `<Version>` in [`Directory.Build.props`](Directory.Build.props) before merging. Minor increments until `10`, at which point Minor resets to `0` and Major increments (`0.1.0` → ... → `0.9.0` → `1.0.0` → `1.1.0`). Run the helper script on your feature branch before pushing:
+
+```powershell
+./scripts/bump-version.ps1        # bumps Directory.Build.props in place
+./scripts/bump-version.ps1 -DryRun # previews the next version
+```
+
+- **Unit Tests (SQLite)**
+- **Integration Tests** matrix across **SqlServer**, **PostgreSql**, and **MySql** via Testcontainers
+- **Docker Build Check**
+
 ## Running with Docker (GHCR)
 
 Multi-architecture container images (`linux/amd64` and `linux/arm64`) are built and published to GitHub Container Registry as `ghcr.io/johnstrand/json-map-documenter` via [`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml).
@@ -98,10 +115,10 @@ docker compose up -d
 
 See [`docker-compose.yml`](docker-compose.yml) to customize the database provider, connection string, ports, or demo seeding.
 
-### Publishing Releases to GHCR
+### Publishing Releases & Manual Previews to GHCR
 
-- Pushing to `master` publishes `:master`, `:latest`, and `:sha-<short>` tags to `ghcr.io/johnstrand/json-map-documenter`.
-- Pushing a version tag (e.g. `git tag v1.0.0 && git push origin v1.0.0`) publishes `:1.0.0`, `:1.0`, `:1`, `:latest` (when on default branch), and `:sha-<short>`.
+- **Automatic on PR merge to `master`**: [`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml) builds multi-arch images (`linux/amd64` and `linux/arm64`) and pushes `:<version>`, `:<major>.<minor>`, `:latest`, and `:sha-<short>` to `ghcr.io/johnstrand/json-map-documenter`, plus creates Git tag `v<version>` and a GitHub Release.
+- **Manual Preview Push**: Run **Release & Publish Container (GHCR)** manually via `workflow_dispatch` from any branch (UI or `gh workflow run docker-publish.yml --ref <branch> -f preview_suffix=preview`) to publish `:<version>-<suffix>.<run_number>` (and optionally `:<suffix>`) without touching `:latest` or creating a GitHub Release.
 - Note: On the first push to GHCR, GitHub creates the package as **Private** by default. Open the package's **Package settings** in GitHub to change visibility to **Public** if unauthenticated `docker pull` is desired.
 
 ## Deploying with Azure SQL Server

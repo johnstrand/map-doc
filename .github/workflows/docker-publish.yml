@@ -1,37 +1,31 @@
-name: Build & Publish Container (GHCR)
+name: Release & Publish Container (GHCR)
 
 on:
   push:
     branches: [master]
-    tags: ['v*.*.*']
-  pull_request:
-    branches: [master]
   workflow_dispatch:
+    inputs:
+      preview_suffix:
+        description: "Preview tag suffix (publishes <version>-<suffix>.<run_number>; never overwrites :latest)"
+        required: true
+        default: preview
+        type: string
+      also_tag_floating_suffix:
+        description: "Also update floating :<suffix> tag (e.g. :preview)"
+        required: true
+        default: true
+        type: boolean
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository_owner }}/json-map-documenter
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup .NET SDK
-        uses: actions/setup-dotnet@v4
-        with:
-          global-json-file: global.json
-
-      - name: Run automated tests
-        run: dotnet test --configuration Release
-
-  build-and-push:
-    needs: test
+  publish:
+    name: Publish Multi-Arch Image to GHCR
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       packages: write
       attestations: write
       id-token: write
@@ -39,10 +33,70 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Normalize lowercase image repository
-        id: repo
-        run: echo "image=${IMAGE_NAME,,}" >> "$GITHUB_OUTPUT"
+      - name: Resolve version and GHCR tags
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE_LOWER="${IMAGE_NAME,,}"
+          FULL_IMAGE="${REGISTRY}/${IMAGE_LOWER}"
+
+          VERSION=$(sed -n 's/.*<Version>\([0-9]\+\.[0-9]\+\.[0-9]\+\)<\/Version>.*/\1/p' Directory.Build.props | head -n 1)
+          if [ -z "$VERSION" ]; then
+            echo "::error::Could not read <Version> from Directory.Build.props"
+            exit 1
+          fi
+
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
+          MAJOR_MINOR="${MAJOR}.${MINOR}"
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+
+          echo "image_lower=${IMAGE_LOWER}" >> "$GITHUB_OUTPUT"
+          echo "full_image=${FULL_IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+          if [ "${{ github.event_name }}" = "push" ]; then
+            IMAGE_VERSION="${VERSION}"
+            {
+              echo "tags<<EOF"
+              echo "${FULL_IMAGE}:${VERSION}"
+              echo "${FULL_IMAGE}:${MAJOR_MINOR}"
+              echo "${FULL_IMAGE}:latest"
+              echo "${FULL_IMAGE}:sha-${SHORT_SHA}"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+          else
+            RAW_SUFFIX="${{ inputs.preview_suffix }}"
+            SAFE_SUFFIX=$(echo "$RAW_SUFFIX" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9.-]/-/g; s/^[.-]*//; s/[.-]*$//')
+            if [ -z "$SAFE_SUFFIX" ]; then
+              SAFE_SUFFIX="preview"
+            fi
+            IMAGE_VERSION="${VERSION}-${SAFE_SUFFIX}.${{ github.run_number }}"
+            {
+              echo "tags<<EOF"
+              echo "${FULL_IMAGE}:${IMAGE_VERSION}"
+              echo "${FULL_IMAGE}:sha-${SHORT_SHA}"
+              if [ "${{ inputs.also_tag_floating_suffix }}" = "true" ]; then
+                echo "${FULL_IMAGE}:${SAFE_SUFFIX}"
+              fi
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "image_version=${IMAGE_VERSION}" >> "$GITHUB_OUTPUT"
+          {
+            echo "labels<<EOF"
+            echo "org.opencontainers.image.title=json-map-documenter"
+            echo "org.opencontainers.image.description=BizTalk-style Data Transformation Documentation Studio"
+            echo "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}"
+            echo "org.opencontainers.image.revision=${{ github.sha }}"
+            echo "org.opencontainers.image.version=${IMAGE_VERSION}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -51,26 +105,11 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Log in to GitHub Container Registry
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Extract Docker metadata (tags, labels)
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ steps.repo.outputs.image }}
-          tags: |
-            type=ref,event=branch
-            type=ref,event=pr
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
-            type=sha
-            type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Build and push multi-arch container image
         id: push
@@ -78,16 +117,34 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          push: true
+          tags: ${{ steps.ver.outputs.tags }}
+          labels: ${{ steps.ver.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Generate artifact attestation
-        if: github.event_name != 'pull_request'
         uses: actions/attest-build-provenance@v2
         with:
-          subject-name: ${{ env.REGISTRY }}/${{ steps.repo.outputs.image }}
+          subject-name: ${{ steps.ver.outputs.full_image }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+
+      - name: Create Git tag and GitHub Release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v${{ steps.ver.outputs.version }}"
+
+          if ! git rev-parse "$TAG" >/dev/null 2>&1; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$TAG" -m "Release $TAG"
+            git push origin "$TAG"
+          fi
+
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --generate-notes
+          fi

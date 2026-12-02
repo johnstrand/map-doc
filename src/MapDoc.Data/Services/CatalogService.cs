@@ -151,12 +151,36 @@ public sealed class CatalogService(IDbContextFactory<MapDocDbContext> dbFactory)
         return (await GetTypeByIdAsync(existing.Id, ct))!;
     }
 
+    private async Task ExecuteInTransactionAsync(Func<MapDocDbContext, CancellationToken, Task> action, CancellationToken ct)
+    {
+        await using var probeDb = await dbFactory.CreateDbContextAsync(ct);
+        var strategy = probeDb.Database.CreateExecutionStrategy();
+        await strategy.ExecuteAsync(async () =>
+        {
+            await using var db = await dbFactory.CreateDbContextAsync(ct);
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await action(db, ct);
+            await tx.CommitAsync(ct);
+        });
+    }
+
+    private async Task<T> ExecuteInTransactionAsync<T>(Func<MapDocDbContext, CancellationToken, Task<T>> action, CancellationToken ct)
+    {
+        await using var probeDb = await dbFactory.CreateDbContextAsync(ct);
+        var strategy = probeDb.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
+        {
+            await using var db = await dbFactory.CreateDbContextAsync(ct);
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            var result = await action(db, ct);
+            await tx.CommitAsync(ct);
+            return result;
+        });
+    }
+
     public async Task SaveImportedTypesAsync(IReadOnlyList<TypeDefinition> importedTypes, CancellationToken ct = default)
     {
         if (importedTypes.Count == 0) return;
-
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
 
         var now = DateTime.UtcNow;
         var allProps = new List<PropertyDefinition>();
@@ -168,7 +192,6 @@ public sealed class CatalogService(IDbContextFactory<MapDocDbContext> dbFactory)
             t.Properties = [];
             t.CreatedAtUtc = now;
             t.UpdatedAtUtc = now;
-            db.Types.Add(t);
 
             for (int i = 0; i < props.Count; i++)
             {
@@ -181,14 +204,17 @@ public sealed class CatalogService(IDbContextFactory<MapDocDbContext> dbFactory)
             }
         }
 
-        // Phase 1: insert all TypeDefinition rows so mutually recursive / self-referential FKs exist
-        await db.SaveChangesAsync(ct);
+        await ExecuteInTransactionAsync(async (db, token) =>
+        {
+            db.Types.AddRange(importedTypes);
 
-        // Phase 2: insert all PropertyDefinition rows
-        db.Properties.AddRange(allProps);
-        await db.SaveChangesAsync(ct);
+            // Phase 1: insert all TypeDefinition rows so mutually recursive / self-referential FKs exist
+            await db.SaveChangesAsync(token);
 
-        await tx.CommitAsync(ct);
+            // Phase 2: insert all PropertyDefinition rows
+            db.Properties.AddRange(allProps);
+            await db.SaveChangesAsync(token);
+        }, ct);
     }
 
     public async Task<DeletionImpact> GetTypeDeletionImpactAsync(Guid typeId, CancellationToken ct = default)
@@ -423,220 +449,216 @@ public sealed class CatalogService(IDbContextFactory<MapDocDbContext> dbFactory)
 
     public async Task SaveMappingGraphAsync(MappingDefinition incoming, CancellationToken ct = default)
     {
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-
-        var existing = await db.Mappings
-            .AsSplitQuery()
-            .Include(m => m.GridPages)
-                .ThenInclude(p => p.FunctoidInstances)
-            .Include(m => m.GridPages)
-                .ThenInclude(p => p.Links)
-            .FirstOrDefaultAsync(m => m.Id == incoming.Id, ct)
-            ?? throw new InvalidOperationException($"Mapping '{incoming.Id}' was not found.");
-
-        existing.Name = incoming.Name.Trim();
-        existing.Namespace = incoming.Namespace.Trim();
-        existing.Tags = incoming.Tags.Trim();
-        existing.Description = incoming.Description.Trim();
-        existing.SourceTypeId = incoming.SourceTypeId;
-        existing.TargetTypeId = incoming.TargetTypeId;
-        existing.UpdatedAtUtc = DateTime.UtcNow;
-
         if (incoming.GridPages.Count == 0)
         {
             incoming.GridPages.Add(new MappingGridPage
             {
                 Id = Guid.NewGuid(),
-                MappingId = existing.Id,
+                MappingId = incoming.Id,
                 Name = "Main",
                 SortOrder = 0
             });
         }
 
-        var incomingPageIds = incoming.GridPages.Select(p => p.Id).ToHashSet();
-
-        // Remove deleted pages (Links first -> FunctoidInstances -> GridPage for SQL Server NoAction FKs)
-        var removedPages = existing.GridPages.Where(ep => !incomingPageIds.Contains(ep.Id)).ToList();
-        foreach (var rp in removedPages)
+        await ExecuteInTransactionAsync(async (db, token) =>
         {
-            db.Links.RemoveRange(rp.Links);
-            await db.SaveChangesAsync(ct);
-            db.FunctoidInstances.RemoveRange(rp.FunctoidInstances);
-            await db.SaveChangesAsync(ct);
-            db.GridPages.Remove(rp);
-        }
+            var existing = await db.Mappings
+                .AsSplitQuery()
+                .Include(m => m.GridPages)
+                    .ThenInclude(p => p.FunctoidInstances)
+                .Include(m => m.GridPages)
+                    .ThenInclude(p => p.Links)
+                .FirstOrDefaultAsync(m => m.Id == incoming.Id, token)
+                ?? throw new InvalidOperationException($"Mapping '{incoming.Id}' was not found.");
 
-        for (int pIdx = 0; pIdx < incoming.GridPages.Count; pIdx++)
-        {
-            var inPage = incoming.GridPages[pIdx];
-            inPage.SortOrder = pIdx;
-            var exPage = existing.GridPages.FirstOrDefault(ep => ep.Id == inPage.Id);
+            existing.Name = incoming.Name.Trim();
+            existing.Namespace = incoming.Namespace.Trim();
+            existing.Tags = incoming.Tags.Trim();
+            existing.Description = incoming.Description.Trim();
+            existing.SourceTypeId = incoming.SourceTypeId;
+            existing.TargetTypeId = incoming.TargetTypeId;
+            existing.UpdatedAtUtc = DateTime.UtcNow;
 
-            if (exPage is null)
+            var incomingPageIds = incoming.GridPages.Select(p => p.Id).ToHashSet();
+
+            // Remove deleted pages (Links first -> FunctoidInstances -> GridPage for SQL Server NoAction FKs)
+            var removedPages = existing.GridPages.Where(ep => !incomingPageIds.Contains(ep.Id)).ToList();
+            foreach (var rp in removedPages)
             {
-                var newPage = new MappingGridPage
-                {
-                    Id = inPage.Id == Guid.Empty ? Guid.NewGuid() : inPage.Id,
-                    MappingId = existing.Id,
-                    Name = inPage.Name.Trim(),
-                    SortOrder = pIdx
-                };
-                db.GridPages.Add(newPage);
-                await db.SaveChangesAsync(ct);
+                db.Links.RemoveRange(rp.Links);
+                await db.SaveChangesAsync(token);
+                db.FunctoidInstances.RemoveRange(rp.FunctoidInstances);
+                await db.SaveChangesAsync(token);
+                db.GridPages.Remove(rp);
+            }
 
-                foreach (var fi in inPage.FunctoidInstances)
+            for (int pIdx = 0; pIdx < incoming.GridPages.Count; pIdx++)
+            {
+                var inPage = incoming.GridPages[pIdx];
+                inPage.SortOrder = pIdx;
+                var exPage = existing.GridPages.FirstOrDefault(ep => ep.Id == inPage.Id);
+
+                if (exPage is null)
                 {
-                    db.FunctoidInstances.Add(new MappingFunctoidInstance
+                    var newPage = new MappingGridPage
                     {
-                        Id = fi.Id == Guid.Empty ? Guid.NewGuid() : fi.Id,
-                        GridPageId = newPage.Id,
-                        FunctoidDefinitionId = fi.FunctoidDefinitionId,
-                        X = fi.X,
-                        Y = fi.Y,
-                        Comment = fi.Comment,
-                        LabelOverride = fi.LabelOverride,
-                        ConfigValues = new Dictionary<string, string>(fi.ConfigValues, StringComparer.OrdinalIgnoreCase)
-                    });
-                }
-                await db.SaveChangesAsync(ct);
+                        Id = inPage.Id == Guid.Empty ? Guid.NewGuid() : inPage.Id,
+                        MappingId = existing.Id,
+                        Name = inPage.Name.Trim(),
+                        SortOrder = pIdx
+                    };
+                    db.GridPages.Add(newPage);
+                    await db.SaveChangesAsync(token);
 
-                foreach (var ln in inPage.Links)
-                {
-                    db.Links.Add(new MappingLink
+                    foreach (var fi in inPage.FunctoidInstances)
                     {
-                        Id = ln.Id == Guid.Empty ? Guid.NewGuid() : ln.Id,
-                        GridPageId = newPage.Id,
-                        SourcePropertyPath = ln.SourcePropertyPath,
-                        SourceFunctoidInstanceId = ln.SourceFunctoidInstanceId,
-                        TargetPropertyPath = ln.TargetPropertyPath,
-                        TargetFunctoidInstanceId = ln.TargetFunctoidInstanceId,
-                        TargetInputIndex = ln.TargetInputIndex,
-                        Comment = ln.Comment
-                    });
-                }
-                await db.SaveChangesAsync(ct);
-                continue;
-            }
+                        db.FunctoidInstances.Add(new MappingFunctoidInstance
+                        {
+                            Id = fi.Id == Guid.Empty ? Guid.NewGuid() : fi.Id,
+                            GridPageId = newPage.Id,
+                            FunctoidDefinitionId = fi.FunctoidDefinitionId,
+                            X = fi.X,
+                            Y = fi.Y,
+                            Comment = fi.Comment,
+                            LabelOverride = fi.LabelOverride,
+                            ConfigValues = new Dictionary<string, string>(fi.ConfigValues, StringComparer.OrdinalIgnoreCase)
+                        });
+                    }
+                    await db.SaveChangesAsync(token);
 
-            exPage.Name = inPage.Name.Trim();
-            exPage.SortOrder = pIdx;
-
-            var inLinkIds = inPage.Links.Select(l => l.Id).ToHashSet();
-            var inFuncIds = inPage.FunctoidInstances.Select(f => f.Id).ToHashSet();
-
-            // 1. Remove deleted links first (before removing functoid instances they might reference)
-            var removedLinks = exPage.Links.Where(el => !inLinkIds.Contains(el.Id)).ToList();
-            if (removedLinks.Count > 0)
-            {
-                db.Links.RemoveRange(removedLinks);
-                await db.SaveChangesAsync(ct);
-            }
-
-            // 2. Remove deleted functoid instances
-            var removedFuncs = exPage.FunctoidInstances.Where(ef => !inFuncIds.Contains(ef.Id)).ToList();
-            if (removedFuncs.Count > 0)
-            {
-                db.FunctoidInstances.RemoveRange(removedFuncs);
-                await db.SaveChangesAsync(ct);
-            }
-
-            // 3. Upsert functoid instances before adding new links that reference them
-            foreach (var inFi in inPage.FunctoidInstances)
-            {
-                var exFi = exPage.FunctoidInstances.FirstOrDefault(f => f.Id == inFi.Id);
-                if (exFi is null)
-                {
-                    db.FunctoidInstances.Add(new MappingFunctoidInstance
+                    foreach (var ln in inPage.Links)
                     {
-                        Id = inFi.Id == Guid.Empty ? Guid.NewGuid() : inFi.Id,
-                        GridPageId = exPage.Id,
-                        FunctoidDefinitionId = inFi.FunctoidDefinitionId,
-                        X = inFi.X,
-                        Y = inFi.Y,
-                        Comment = inFi.Comment,
-                        LabelOverride = inFi.LabelOverride,
-                        ConfigValues = new Dictionary<string, string>(inFi.ConfigValues, StringComparer.OrdinalIgnoreCase)
-                    });
+                        db.Links.Add(new MappingLink
+                        {
+                            Id = ln.Id == Guid.Empty ? Guid.NewGuid() : ln.Id,
+                            GridPageId = newPage.Id,
+                            SourcePropertyPath = ln.SourcePropertyPath,
+                            SourceFunctoidInstanceId = ln.SourceFunctoidInstanceId,
+                            TargetPropertyPath = ln.TargetPropertyPath,
+                            TargetFunctoidInstanceId = ln.TargetFunctoidInstanceId,
+                            TargetInputIndex = ln.TargetInputIndex,
+                            Comment = ln.Comment
+                        });
+                    }
+                    await db.SaveChangesAsync(token);
+                    continue;
                 }
-                else
-                {
-                    exFi.FunctoidDefinitionId = inFi.FunctoidDefinitionId;
-                    exFi.X = inFi.X;
-                    exFi.Y = inFi.Y;
-                    exFi.Comment = inFi.Comment;
-                    exFi.LabelOverride = inFi.LabelOverride;
-                    exFi.ConfigValues = new Dictionary<string, string>(inFi.ConfigValues, StringComparer.OrdinalIgnoreCase);
-                }
-            }
-            await db.SaveChangesAsync(ct);
 
-            // 4. Upsert links
-            foreach (var inLn in inPage.Links)
-            {
-                var exLn = exPage.Links.FirstOrDefault(l => l.Id == inLn.Id);
-                if (exLn is null)
+                exPage.Name = inPage.Name.Trim();
+                exPage.SortOrder = pIdx;
+
+                var inLinkIds = inPage.Links.Select(l => l.Id).ToHashSet();
+                var inFuncIds = inPage.FunctoidInstances.Select(f => f.Id).ToHashSet();
+
+                // 1. Remove deleted links first (before removing functoid instances they might reference)
+                var removedLinks = exPage.Links.Where(el => !inLinkIds.Contains(el.Id)).ToList();
+                if (removedLinks.Count > 0)
                 {
-                    db.Links.Add(new MappingLink
+                    db.Links.RemoveRange(removedLinks);
+                    await db.SaveChangesAsync(token);
+                }
+
+                // 2. Remove deleted functoid instances
+                var removedFuncs = exPage.FunctoidInstances.Where(ef => !inFuncIds.Contains(ef.Id)).ToList();
+                if (removedFuncs.Count > 0)
+                {
+                    db.FunctoidInstances.RemoveRange(removedFuncs);
+                    await db.SaveChangesAsync(token);
+                }
+
+                // 3. Upsert functoid instances before adding new links that reference them
+                foreach (var inFi in inPage.FunctoidInstances)
+                {
+                    var exFi = exPage.FunctoidInstances.FirstOrDefault(f => f.Id == inFi.Id);
+                    if (exFi is null)
                     {
-                        Id = inLn.Id == Guid.Empty ? Guid.NewGuid() : inLn.Id,
-                        GridPageId = exPage.Id,
-                        SourcePropertyPath = inLn.SourcePropertyPath,
-                        SourceFunctoidInstanceId = inLn.SourceFunctoidInstanceId,
-                        TargetPropertyPath = inLn.TargetPropertyPath,
-                        TargetFunctoidInstanceId = inLn.TargetFunctoidInstanceId,
-                        TargetInputIndex = inLn.TargetInputIndex,
-                        Comment = inLn.Comment
-                    });
+                        db.FunctoidInstances.Add(new MappingFunctoidInstance
+                        {
+                            Id = inFi.Id == Guid.Empty ? Guid.NewGuid() : inFi.Id,
+                            GridPageId = exPage.Id,
+                            FunctoidDefinitionId = inFi.FunctoidDefinitionId,
+                            X = inFi.X,
+                            Y = inFi.Y,
+                            Comment = inFi.Comment,
+                            LabelOverride = inFi.LabelOverride,
+                            ConfigValues = new Dictionary<string, string>(inFi.ConfigValues, StringComparer.OrdinalIgnoreCase)
+                        });
+                    }
+                    else
+                    {
+                        exFi.FunctoidDefinitionId = inFi.FunctoidDefinitionId;
+                        exFi.X = inFi.X;
+                        exFi.Y = inFi.Y;
+                        exFi.Comment = inFi.Comment;
+                        exFi.LabelOverride = inFi.LabelOverride;
+                        exFi.ConfigValues = new Dictionary<string, string>(inFi.ConfigValues, StringComparer.OrdinalIgnoreCase);
+                    }
                 }
-                else
-                {
-                    exLn.SourcePropertyPath = inLn.SourcePropertyPath;
-                    exLn.SourceFunctoidInstanceId = inLn.SourceFunctoidInstanceId;
-                    exLn.TargetPropertyPath = inLn.TargetPropertyPath;
-                    exLn.TargetFunctoidInstanceId = inLn.TargetFunctoidInstanceId;
-                    exLn.TargetInputIndex = inLn.TargetInputIndex;
-                    exLn.Comment = inLn.Comment;
-                }
-            }
-            await db.SaveChangesAsync(ct);
-        }
+                await db.SaveChangesAsync(token);
 
-        await tx.CommitAsync(ct);
+                // 4. Upsert links
+                foreach (var inLn in inPage.Links)
+                {
+                    var exLn = exPage.Links.FirstOrDefault(l => l.Id == inLn.Id);
+                    if (exLn is null)
+                    {
+                        db.Links.Add(new MappingLink
+                        {
+                            Id = inLn.Id == Guid.Empty ? Guid.NewGuid() : inLn.Id,
+                            GridPageId = exPage.Id,
+                            SourcePropertyPath = inLn.SourcePropertyPath,
+                            SourceFunctoidInstanceId = inLn.SourceFunctoidInstanceId,
+                            TargetPropertyPath = inLn.TargetPropertyPath,
+                            TargetFunctoidInstanceId = inLn.TargetFunctoidInstanceId,
+                            TargetInputIndex = inLn.TargetInputIndex,
+                            Comment = inLn.Comment
+                        });
+                    }
+                    else
+                    {
+                        exLn.SourcePropertyPath = inLn.SourcePropertyPath;
+                        exLn.SourceFunctoidInstanceId = inLn.SourceFunctoidInstanceId;
+                        exLn.TargetPropertyPath = inLn.TargetPropertyPath;
+                        exLn.TargetFunctoidInstanceId = inLn.TargetFunctoidInstanceId;
+                        exLn.TargetInputIndex = inLn.TargetInputIndex;
+                        exLn.Comment = inLn.Comment;
+                    }
+                }
+                await db.SaveChangesAsync(token);
+            }
+        }, ct);
     }
 
     public async Task DeleteMappingAsync(Guid mappingId, CancellationToken ct = default)
     {
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-
-        var mapping = await db.Mappings
-            .AsSplitQuery()
-            .Include(m => m.GridPages)
-                .ThenInclude(p => p.FunctoidInstances)
-            .Include(m => m.GridPages)
-                .ThenInclude(p => p.Links)
-            .FirstOrDefaultAsync(m => m.Id == mappingId, ct);
-
-        if (mapping is null) return;
-
-        foreach (var page in mapping.GridPages)
+        await ExecuteInTransactionAsync(async (db, token) =>
         {
-            db.Links.RemoveRange(page.Links);
-        }
-        await db.SaveChangesAsync(ct);
+            var mapping = await db.Mappings
+                .AsSplitQuery()
+                .Include(m => m.GridPages)
+                    .ThenInclude(p => p.FunctoidInstances)
+                .Include(m => m.GridPages)
+                    .ThenInclude(p => p.Links)
+                .FirstOrDefaultAsync(m => m.Id == mappingId, token);
 
-        foreach (var page in mapping.GridPages)
-        {
-            db.FunctoidInstances.RemoveRange(page.FunctoidInstances);
-        }
-        await db.SaveChangesAsync(ct);
+            if (mapping is null) return;
 
-        db.GridPages.RemoveRange(mapping.GridPages);
-        db.Mappings.Remove(mapping);
-        await db.SaveChangesAsync(ct);
+            foreach (var page in mapping.GridPages)
+            {
+                db.Links.RemoveRange(page.Links);
+            }
+            await db.SaveChangesAsync(token);
 
-        await tx.CommitAsync(ct);
+            foreach (var page in mapping.GridPages)
+            {
+                db.FunctoidInstances.RemoveRange(page.FunctoidInstances);
+            }
+            await db.SaveChangesAsync(token);
+
+            db.GridPages.RemoveRange(mapping.GridPages);
+            db.Mappings.Remove(mapping);
+            await db.SaveChangesAsync(token);
+        }, ct);
     }
 
     // ==================== PORTABLE BUNDLE EXPORT / IMPORT ====================
@@ -674,86 +696,99 @@ public sealed class CatalogService(IDbContextFactory<MapDocDbContext> dbFactory)
         MapDocBundle bundle,
         CancellationToken ct = default)
     {
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-
-        var existingTypeIds = (await db.Types.Select(t => t.Id).ToListAsync(ct)).ToHashSet();
-        var existingFunctoidIds = (await db.Functoids.Select(f => f.Id).ToListAsync(ct)).ToHashSet();
-        var existingMappingIds = (await db.Mappings.Select(m => m.Id).ToListAsync(ct)).ToHashSet();
-
-        int addedTypes = 0, addedFunctoids = 0, addedMappings = 0;
-        var deferredProps = new List<PropertyDefinition>();
-
-        foreach (var t in bundle.Types.Where(t => !existingTypeIds.Contains(t.Id)))
+        // Snapshot nested children outside the retrying transaction so retries see identical inputs
+        var typeSnapshots = bundle.Types.Select(t =>
         {
             var props = t.Properties.ToList();
             t.Properties = [];
-            db.Types.Add(t);
-            addedTypes++;
+            return (Type: t, Properties: props);
+        }).ToList();
 
-            foreach (var p in props)
-            {
-                p.OwnerTypeId = t.Id;
-                p.SyncReferencedType();
-                deferredProps.Add(p);
-            }
-        }
-        await db.SaveChangesAsync(ct);
-
-        if (deferredProps.Count > 0)
-        {
-            db.Properties.AddRange(deferredProps);
-            await db.SaveChangesAsync(ct);
-        }
-
-        foreach (var cf in bundle.CustomFunctoids.Where(f => !existingFunctoidIds.Contains(f.Id)))
-        {
-            cf.IsPreset = false;
-            cf.PresetKey = null;
-            db.Functoids.Add(cf);
-            addedFunctoids++;
-        }
-        await db.SaveChangesAsync(ct);
-
-        foreach (var m in bundle.Mappings.Where(m => !existingMappingIds.Contains(m.Id)))
+        var mappingSnapshots = bundle.Mappings.Select(m =>
         {
             m.SourceType = null;
             m.TargetType = null;
-            var pages = m.GridPages.ToList();
-            m.GridPages = [];
-            db.Mappings.Add(m);
-            await db.SaveChangesAsync(ct);
-
-            foreach (var page in pages)
+            var pages = m.GridPages.Select(page =>
             {
                 var funcs = page.FunctoidInstances.ToList();
                 var links = page.Links.ToList();
-                page.MappingId = m.Id;
                 page.FunctoidInstances = [];
                 page.Links = [];
-                db.GridPages.Add(page);
-                await db.SaveChangesAsync(ct);
+                return (Page: page, Functoids: funcs, Links: links);
+            }).ToList();
+            m.GridPages = [];
+            return (Mapping: m, Pages: pages);
+        }).ToList();
 
-                foreach (var fi in funcs)
-                {
-                    fi.GridPageId = page.Id;
-                    fi.FunctoidDefinition = null;
-                    db.FunctoidInstances.Add(fi);
-                }
-                await db.SaveChangesAsync(ct);
+        return await ExecuteInTransactionAsync(async (db, token) =>
+        {
+            var existingTypeIds = (await db.Types.Select(t => t.Id).ToListAsync(token)).ToHashSet();
+            var existingFunctoidIds = (await db.Functoids.Select(f => f.Id).ToListAsync(token)).ToHashSet();
+            var existingMappingIds = (await db.Mappings.Select(m => m.Id).ToListAsync(token)).ToHashSet();
 
-                foreach (var ln in links)
+            int addedTypes = 0, addedFunctoids = 0, addedMappings = 0;
+            var deferredProps = new List<PropertyDefinition>();
+
+            foreach (var (t, props) in typeSnapshots.Where(x => !existingTypeIds.Contains(x.Type.Id)))
+            {
+                db.Types.Add(t);
+                addedTypes++;
+
+                foreach (var p in props)
                 {
-                    ln.GridPageId = page.Id;
-                    db.Links.Add(ln);
+                    p.OwnerTypeId = t.Id;
+                    p.SyncReferencedType();
+                    deferredProps.Add(p);
                 }
-                await db.SaveChangesAsync(ct);
+            }
+            await db.SaveChangesAsync(token);
+
+            if (deferredProps.Count > 0)
+            {
+                db.Properties.AddRange(deferredProps);
+                await db.SaveChangesAsync(token);
             }
 
-            addedMappings++;
-        }
+            foreach (var cf in bundle.CustomFunctoids.Where(f => !existingFunctoidIds.Contains(f.Id)))
+            {
+                cf.IsPreset = false;
+                cf.PresetKey = null;
+                db.Functoids.Add(cf);
+                addedFunctoids++;
+            }
+            await db.SaveChangesAsync(token);
 
-        await tx.CommitAsync(ct);
-        return (addedTypes, addedFunctoids, addedMappings);
+            foreach (var (m, pages) in mappingSnapshots.Where(x => !existingMappingIds.Contains(x.Mapping.Id)))
+            {
+                db.Mappings.Add(m);
+                await db.SaveChangesAsync(token);
+
+                foreach (var (page, funcs, links) in pages)
+                {
+                    page.MappingId = m.Id;
+                    db.GridPages.Add(page);
+                    await db.SaveChangesAsync(token);
+
+                    foreach (var fi in funcs)
+                    {
+                        fi.GridPageId = page.Id;
+                        fi.FunctoidDefinition = null;
+                        db.FunctoidInstances.Add(fi);
+                    }
+                    await db.SaveChangesAsync(token);
+
+                    foreach (var ln in links)
+                    {
+                        ln.GridPageId = page.Id;
+                        db.Links.Add(ln);
+                    }
+                    await db.SaveChangesAsync(token);
+                }
+
+                addedMappings++;
+            }
+
+            return (addedTypes, addedFunctoids, addedMappings);
+        }, ct);
     }
 }
