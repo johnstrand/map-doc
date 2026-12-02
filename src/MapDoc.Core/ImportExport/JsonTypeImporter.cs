@@ -556,7 +556,7 @@ public static partial class JsonTypeImporter
         return typeDef;
     }
 
-    private static TypeDescriptor InferStringSubtype(string sample)
+    internal static TypeDescriptor InferStringSubtype(string sample)
     {
         if (string.IsNullOrWhiteSpace(sample)) return TypeDescriptor.ScalarString();
         if (UuidRegex().IsMatch(sample)) return TypeDescriptor.ScalarString(StringSubtype.Uuid);
