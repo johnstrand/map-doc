@@ -3,7 +3,7 @@ ARG TARGETARCH
 WORKDIR /src
 
 # Copy solution and project files first for dependency layer caching
-COPY global.json MapDoc.sln ./
+COPY Directory.Build.props global.json MapDoc.sln ./
 COPY src/MapDoc.Core/MapDoc.Core.csproj src/MapDoc.Core/
 COPY src/MapDoc.Data/MapDoc.Data.csproj src/MapDoc.Data/
 COPY src/MapDoc.Migrations.MySql/MapDoc.Migrations.MySql.csproj src/MapDoc.Migrations.MySql/
