@@ -3,6 +3,8 @@
   <ItemGroup>
     <ProjectReference Include="..\MapDoc.Core\MapDoc.Core.csproj" />
     <ProjectReference Include="..\MapDoc.Data\MapDoc.Data.csproj" />
+    <ProjectReference Include="..\MapDoc.Migrations.MySql\MapDoc.Migrations.MySql.csproj" />
+    <ProjectReference Include="..\MapDoc.Migrations.PostgreSql\MapDoc.Migrations.PostgreSql.csproj" />
     <ProjectReference Include="..\MapDoc.Migrations.Sqlite\MapDoc.Migrations.Sqlite.csproj" />
     <ProjectReference Include="..\MapDoc.Migrations.SqlServer\MapDoc.Migrations.SqlServer.csproj" />
   </ItemGroup>

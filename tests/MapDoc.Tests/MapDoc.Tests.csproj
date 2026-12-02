@@ -22,7 +22,10 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\MapDoc.Core\MapDoc.Core.csproj" />
     <ProjectReference Include="..\..\src\MapDoc.Data\MapDoc.Data.csproj" />
+    <ProjectReference Include="..\..\src\MapDoc.Migrations.MySql\MapDoc.Migrations.MySql.csproj" />
+    <ProjectReference Include="..\..\src\MapDoc.Migrations.PostgreSql\MapDoc.Migrations.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\MapDoc.Migrations.Sqlite\MapDoc.Migrations.Sqlite.csproj" />
+    <ProjectReference Include="..\..\src\MapDoc.Migrations.SqlServer\MapDoc.Migrations.SqlServer.csproj" />
   </ItemGroup>
 
 </Project>

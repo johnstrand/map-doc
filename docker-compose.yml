@@ -1,0 +1,27 @@
+services:
+  mapdoc:
+    image: ghcr.io/johnstrand/json-map-documenter:latest
+    # Uncomment to build locally instead of pulling from GHCR:
+    # build: .
+    ports:
+      - "8080:8080"
+    environment:
+      # Supported providers: SqlServer (default), PostgreSql, MySql, Sqlite
+      Database__Provider: ${DATABASE_PROVIDER:-SqlServer}
+      ConnectionStrings__DefaultConnection: ${CONNECTION_STRING:-Server=tcp:localhost,1433;Initial Catalog=MapDocDb;User ID=sa;Password=YourStrong!Passw0rd;TrustServerCertificate=True;Encrypt=True;}
+      # Alternative provider-specific examples:
+      # Database__Provider: PostgreSql
+      # ConnectionStrings__PostgreSql: "Host=postgres;Database=mapdoc;Username=postgres;Password=postgres"
+      # Database__Provider: MySql
+      # ConnectionStrings__MySql: "Server=mysql;Database=mapdoc;Uid=root;Pwd=root;"
+      # Database__Provider: Sqlite
+      # ConnectionStrings__Sqlite: "Data Source=/data/mapdoc.db"
+      Database__AutoMigrate: "true"
+      # Set to "true" on first launch if you want the OrderToCash demo showcase seeded:
+      Database__SeedDemoData: "false"
+    volumes:
+      - mapdoc-data:/data
+    restart: unless-stopped
+
+volumes:
+  mapdoc-data:

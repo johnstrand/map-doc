@@ -4,39 +4,81 @@ using MapDoc.Core.ImportExport;
 using MapDoc.Data;
 using MapDoc.Data.Seeding;
 using MapDoc.Data.Services;
+using MapDoc.Migrations.MySql;
+using MapDoc.Migrations.PostgreSql;
 using MapDoc.Migrations.Sqlite;
 using MapDoc.Migrations.SqlServer;
 using MapDoc.Web.Components;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
-var dbProvider = builder.Configuration["Database:Provider"] ?? "Sqlite";
+var dbProviderKind = DatabaseProvider.Parse(builder.Configuration["Database:Provider"]);
 
 builder.Services.AddDbContextFactory<MapDocDbContext>(options =>
 {
-    if (string.Equals(dbProvider, "SqlServer", StringComparison.OrdinalIgnoreCase))
-    {
-        var connStr = builder.Configuration.GetConnectionString("SqlServer")
-                      ?? builder.Configuration.GetConnectionString("DefaultConnection")
-                      ?? throw new InvalidOperationException("SQL Server connection string ('ConnectionStrings:SqlServer') is required when Database:Provider is SqlServer.");
+    var connStr = DatabaseProvider.ResolveConnectionString(
+        dbProviderKind,
+        builder.Configuration.GetConnectionString,
+        EF.IsDesignTime);
 
-        options.UseSqlServer(connStr, sql =>
-        {
-            sql.MigrationsAssembly(typeof(SqlServerMigrationsMarker).Assembly.FullName);
-            sql.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery);
-            sql.EnableRetryOnFailure(maxRetryCount: 5, maxRetryDelay: TimeSpan.FromSeconds(15), errorNumbersToAdd: null);
-        });
-    }
-    else
+    switch (dbProviderKind)
     {
-        var connStr = builder.Configuration.GetConnectionString("Sqlite") ?? "Data Source=mapdoc.db";
-        options.UseSqlite(connStr, sqlite =>
-        {
-            sqlite.MigrationsAssembly(typeof(SqliteMigrationsMarker).Assembly.FullName);
-            sqlite.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery);
-        });
+        case DatabaseProviderKind.SqlServer:
+            options.UseSqlServer(connStr, sql =>
+            {
+                sql.MigrationsAssembly(typeof(SqlServerMigrationsMarker).Assembly.FullName);
+                sql.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery);
+                sql.EnableRetryOnFailure(maxRetryCount: 5, maxRetryDelay: TimeSpan.FromSeconds(15), errorNumbersToAdd: null);
+            });
+            break;
+
+        case DatabaseProviderKind.PostgreSql:
+            options.UseNpgsql(connStr, npgsql =>
+            {
+                npgsql.MigrationsAssembly(typeof(PostgreSqlMigrationsMarker).Assembly.FullName);
+                npgsql.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery);
+                npgsql.EnableRetryOnFailure(maxRetryCount: 5, maxRetryDelay: TimeSpan.FromSeconds(15), errorCodesToAdd: null);
+            });
+            break;
+
+        case DatabaseProviderKind.MySql:
+            options.UseMySQL(connStr, mysql =>
+            {
+                mysql.MigrationsAssembly(typeof(MySqlMigrationsMarker).Assembly.FullName);
+                mysql.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery);
+            });
+            break;
+
+        case DatabaseProviderKind.Sqlite:
+            if (!EF.IsDesignTime)
+            {
+                var csb = new SqliteConnectionStringBuilder(connStr);
+                if (!string.IsNullOrWhiteSpace(csb.DataSource) &&
+                    !string.Equals(csb.DataSource, ":memory:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var dir = Path.GetDirectoryName(Path.GetFullPath(csb.DataSource));
+                    if (!string.IsNullOrEmpty(dir))
+                    {
+                        Directory.CreateDirectory(dir);
+                    }
+                }
+            }
+
+            options.UseSqlite(connStr, sqlite =>
+            {
+                sqlite.MigrationsAssembly(typeof(SqliteMigrationsMarker).Assembly.FullName);
+                sqlite.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery);
+            });
+            break;
     }
+});
+
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
 });
 
 builder.Services.AddScoped<CatalogService>();
@@ -50,23 +92,33 @@ builder.Services.AddRazorComponents()
 
 var app = builder.Build();
 
+app.UseForwardedHeaders();
+
 // Apply migrations & seed preset functoids (+ demo showcase in Development) unless running under EF design-time tooling
 if (!EF.IsDesignTime)
 {
+    app.Logger.LogInformation("Using database provider: {DatabaseProvider}", dbProviderKind);
     var dbFactory = app.Services.GetRequiredService<IDbContextFactory<MapDocDbContext>>();
     var autoMigrate = app.Configuration.GetValue("Database:AutoMigrate", true);
     var seedDemo = app.Configuration.GetValue("Database:SeedDemoData", app.Environment.IsDevelopment());
     await DatabaseInitializer.InitializeAsync(dbFactory, autoMigrate, seedDemo);
 }
 
+var useHttpsRedirection = app.Configuration.GetValue("HttpsRedirection:Enabled", true);
 if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/Error", createScopeForErrors: true);
-    app.UseHsts();
+    if (useHttpsRedirection)
+    {
+        app.UseHsts();
+    }
 }
 
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
-app.UseHttpsRedirection();
+if (useHttpsRedirection)
+{
+    app.UseHttpsRedirection();
+}
 app.UseAntiforgery();
 
 app.MapStaticAssets();
@@ -116,6 +168,8 @@ app.MapGet("/api/export/bundle", async (CatalogService catalog, CancellationToke
         "application/json; charset=utf-8",
         $"mapdoc-catalog-{DateTime.UtcNow:yyyyMMdd-HHmm}.mapdoc.json");
 });
+
+app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
 
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();

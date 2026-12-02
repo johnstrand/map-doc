@@ -40,6 +40,70 @@ In `Development`, MapDoc automatically applies SQLite migrations (`mapdoc.dev.db
 dotnet test
 ```
 
+## Running with Docker (GHCR)
+
+Multi-architecture container images (`linux/amd64` and `linux/arm64`) are built and published to GitHub Container Registry as `ghcr.io/johnstrand/json-map-documenter` via [`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml).
+
+By default, the container uses **MSSQL (`SqlServer`)**. You can dynamically switch the database provider via `Database__Provider` (`SqlServer`/`MSSQL`, `PostgreSql`/`Postgres`, `MySql`, or `Sqlite`) and pass a connection string via `ConnectionStrings__DefaultConnection` (or provider-specific `ConnectionStrings__SqlServer`, `ConnectionStrings__PostgreSql`, `ConnectionStrings__MySql`, `ConnectionStrings__Sqlite`).
+
+### Quick Start (MSSQL — Default)
+
+```bash
+docker run -d \
+  --name json-map-documenter \
+  -p 8080:8080 \
+  -e Database__Provider=SqlServer \
+  -e "ConnectionStrings__DefaultConnection=Server=tcp:<server>,1433;Initial Catalog=MapDocDb;User ID=<user>;Password=<password>;Encrypt=True;" \
+  ghcr.io/johnstrand/json-map-documenter:latest
+```
+
+Then open `http://localhost:8080` (a lightweight health check endpoint is exposed at `/health`). To seed the sample `OrderToCash` showcase data on first startup, add `-e Database__SeedDemoData=true`.
+
+### PostgreSQL or MySQL in a Container
+
+```bash
+# PostgreSQL
+docker run -d \
+  --name json-map-documenter \
+  -p 8080:8080 \
+  -e Database__Provider=PostgreSql \
+  -e "ConnectionStrings__DefaultConnection=Host=<host>;Database=mapdoc;Username=<user>;Password=<password>" \
+  ghcr.io/johnstrand/json-map-documenter:latest
+
+# MySQL
+docker run -d \
+  --name json-map-documenter \
+  -p 8080:8080 \
+  -e Database__Provider=MySql \
+  -e "ConnectionStrings__DefaultConnection=Server=<host>;Database=mapdoc;Uid=<user>;Pwd=<password>;" \
+  ghcr.io/johnstrand/json-map-documenter:latest
+```
+
+### SQLite (Persistent Volume)
+
+```bash
+docker run -d \
+  --name json-map-documenter \
+  -p 8080:8080 \
+  -e Database__Provider=Sqlite \
+  -v mapdoc-data:/data \
+  ghcr.io/johnstrand/json-map-documenter:latest
+```
+
+### Using Docker Compose
+
+```bash
+docker compose up -d
+```
+
+See [`docker-compose.yml`](docker-compose.yml) to customize the database provider, connection string, ports, or demo seeding.
+
+### Publishing Releases to GHCR
+
+- Pushing to `master` publishes `:master`, `:latest`, and `:sha-<short>` tags to `ghcr.io/johnstrand/json-map-documenter`.
+- Pushing a version tag (e.g. `git tag v1.0.0 && git push origin v1.0.0`) publishes `:1.0.0`, `:1.0`, `:1`, `:latest` (when on default branch), and `:sha-<short>`.
+- Note: On the first push to GHCR, GitHub creates the package as **Private** by default. Open the package's **Package settings** in GitHub to change visibility to **Public** if unauthenticated `docker pull` is desired.
+
 ## Deploying with Azure SQL Server
 
 In `Production` (`ASPNETCORE_ENVIRONMENT=Production`), `appsettings.Production.json` switches `Database:Provider` to `SqlServer` and disables demo sample seeding (only Preset Functoids are seeded).
@@ -59,14 +123,22 @@ Provide your Azure SQL connection string via configuration or Azure App Service 
 }
 ```
 
-### Generating New EF Core Migrations (Dual Provider)
+### Generating New EF Core Migrations (Multi-Provider)
 
 ```powershell
-# SQLite (Development)
+# SQLite (Local Development)
 $env:Database__Provider='Sqlite'
 dotnet tool run dotnet-ef migrations add <MigrationName> --project src/MapDoc.Migrations.Sqlite --startup-project src/MapDoc.Web
 
-# SQL Server (Azure Production)
+# SQL Server (MSSQL)
 $env:Database__Provider='SqlServer'
 dotnet tool run dotnet-ef migrations add <MigrationName> --project src/MapDoc.Migrations.SqlServer --startup-project src/MapDoc.Web
+
+# PostgreSQL
+$env:Database__Provider='PostgreSql'
+dotnet tool run dotnet-ef migrations add <MigrationName> --project src/MapDoc.Migrations.PostgreSql --startup-project src/MapDoc.Web
+
+# MySQL
+$env:Database__Provider='MySql'
+dotnet tool run dotnet-ef migrations add <MigrationName> --project src/MapDoc.Migrations.MySql --startup-project src/MapDoc.Web
 ```
