@@ -2,6 +2,7 @@ using MapDoc.Core.ImportExport;
 using MapDoc.Core.Models;
 using MapDoc.Core.Validation;
 using MapDoc.Data;
+using MapDoc.Data.Auth;
 using MapDoc.Data.Seeding;
 using MapDoc.Data.Services;
 using MapDoc.Migrations.MySql;
@@ -205,6 +206,32 @@ public class DatabaseProviderIntegrationTests
         Assert.Equal(0, addedTypes);
         Assert.Equal(0, addedFns);
         Assert.Equal(0, addedMaps);
+
+        // 7. Users table, seeding, allowlist resolution, subject binding & last-admin protection
+        var userService = new UserService(factory);
+        Assert.False(await userService.HasAnyUsersAsync());
+
+        await userService.SeedInitialAdminsAsync("admin@integration.test");
+        Assert.True(await userService.HasAnyUsersAsync());
+
+        var (addedUserOk, _, addUserErr) = await userService.AddAllowedUserAsync("member@integration.test", "Member", UserRole.User);
+        Assert.True(addedUserOk, addUserErr);
+
+        var memberLogin = await userService.ResolveAccessAsync(
+            new ExternalIdentityInfo("sub-member-1", "MEMBER@integration.test", "Member", "Oidc"),
+            allowAnyAuthenticatedUser: false);
+        Assert.Equal(UserAccessOutcome.Allowed, memberLogin.Outcome);
+        Assert.Equal("sub-member-1", memberLogin.User!.ExternalSubjectId);
+
+        var users = await userService.GetUsersAsync();
+        Assert.Equal(2, users.Count);
+        var adminUser = users.Single(u => u.Role == UserRole.Admin);
+
+        var (demoteOk, _) = await userService.UpdateUserRoleAsync(adminUser.Id, UserRole.User);
+        Assert.False(demoteOk);
+
+        var (delMemberOk, delMemberErr) = await userService.DeleteUserAsync(memberLogin.User.Id);
+        Assert.True(delMemberOk, delMemberErr);
     }
 
     private sealed class DelegateDbContextFactory(Func<MapDocDbContext> factory) : IDbContextFactory<MapDocDbContext>

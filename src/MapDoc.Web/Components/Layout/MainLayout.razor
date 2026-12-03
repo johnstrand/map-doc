@@ -1,5 +1,6 @@
 ﻿@inherits LayoutComponentBase
 @inject IJSRuntime JS
+@inject IOptions<AuthOptions> AuthOpts
 @implements IAsyncDisposable
 
 <div class="app-shell">
@@ -15,6 +16,14 @@
                 <NavLink href="types">Types</NavLink>
                 <NavLink href="functoids">Functoids</NavLink>
                 <NavLink href="mappings">Mappings</NavLink>
+                @if (_authEnabled)
+                {
+                    <AuthorizeView Policy="@AuthPolicies.AdminOnly">
+                        <Authorized>
+                            <NavLink href="users">Users</NavLink>
+                        </Authorized>
+                    </AuthorizeView>
+                }
             </nav>
         </div>
 
@@ -25,6 +34,30 @@
             <button type="button" class="btn btn-sm" @onclick="ToggleThemeAsync" title="Switch Dark / Light theme">
                 @(_theme == "dark" ? "☀ Light" : "🌙 Dark")
             </button>
+
+            @if (_authEnabled)
+            {
+                <AuthorizeView>
+                    <Authorized>
+                        @{
+                            var displayName = context.User.FindFirst(AuthPolicies.DisplayNameClaimType)?.Value
+                                              ?? context.User.FindFirst(AuthPolicies.EmailClaimType)?.Value
+                                              ?? context.User.Identity?.Name
+                                              ?? "Signed in";
+                            var email = context.User.FindFirst(AuthPolicies.EmailClaimType)?.Value;
+                            var isAdmin = context.User.IsInRole(nameof(UserRole.Admin));
+                        }
+                        <span style="display:inline-flex; align-items:center; gap:6px; padding:4px 9px; border-radius:6px; border:1px solid var(--border-subtle); background:var(--bg-elevated); font-size:12px;" title="@(email ?? displayName)">
+                            <span>@displayName</span>
+                            @if (isAdmin)
+                            {
+                                <span class="pill pill-ns">Admin</span>
+                            }
+                        </span>
+                        <a href="/auth/logout" class="btn btn-sm" title="Sign out">Sign Out</a>
+                    </Authorized>
+                </AuthorizeView>
+            }
         </div>
     </header>
 
@@ -41,6 +74,12 @@
 @code {
     private IJSObjectReference? _module;
     private string _theme = "dark";
+    private bool _authEnabled;
+
+    protected override void OnInitialized()
+    {
+        _authEnabled = AuthOpts.Value.GetProviderKind() != AuthProviderKind.None;
+    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {

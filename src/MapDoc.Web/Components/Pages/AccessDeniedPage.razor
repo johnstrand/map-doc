@@ -1,0 +1,51 @@
+@page "/access-denied"
+@attribute [Authorize(Policy = AuthPolicies.AuthenticatedOnly)]
+@inject AuthenticationStateProvider AuthStateProvider
+@inject IOptions<AuthOptions> AuthOpts
+
+<PageTitle>Access Denied — MapDoc</PageTitle>
+
+<div class="page-wrap" style="max-width:620px; margin:36px auto;">
+    <div class="card" style="padding:28px;">
+        <h1 style="margin:0 0 8px; font-size:20px; color:var(--err);">
+            @(_isDisabled ? "Account Disabled" : "Access Not Authorized")
+        </h1>
+        <p style="margin:0 0 18px; color:var(--text-secondary);">
+            @if (_isDisabled)
+            {
+                <span>Your MapDoc user account has been disabled by an administrator. Contact an administrator if you need access restored.</span>
+            }
+            else
+            {
+                <span>You authenticated successfully, but your account is not on the MapDoc allowed-users list. Share the email below with a MapDoc administrator so they can add you on <code>/users</code>.</span>
+            }
+        </p>
+
+        @if (_identity is not null)
+        {
+            <div style="padding:12px 14px; border-radius:8px; border:1px solid var(--border-subtle); background:var(--bg-elevated); margin-bottom:18px; font-size:13px;">
+                <div style="margin-bottom:6px;"><strong>Email:</strong> <code>@(_identity.Email ?? "(not provided)")</code></div>
+                <div style="margin-bottom:6px;"><strong>Subject ID:</strong> <code>@(_identity.SubjectId ?? "(none)")</code></div>
+                <div><strong>Provider:</strong> <span class="pill pill-ns">@_identity.IdentityProvider</span></div>
+            </div>
+        }
+
+        <div style="display:flex; gap:10px;">
+            <a href="/" class="btn btn-primary">Try Again</a>
+            <a href="/auth/logout" class="btn">Sign Out</a>
+        </div>
+    </div>
+</div>
+
+@code {
+    private ExternalIdentityInfo? _identity;
+    private bool _isDisabled;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthStateProvider.GetAuthenticationStateAsync();
+        _identity = ExternalIdentityExtractor.Extract(state.User, AuthOpts.Value);
+        var status = state.User.FindFirst(AuthPolicies.AccessStatusClaimType)?.Value;
+        _isDisabled = status == nameof(UserAccessOutcome.Disabled);
+    }
+}

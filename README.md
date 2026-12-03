@@ -121,6 +121,22 @@ See [`docker-compose.yml`](docker-compose.yml) to customize the database provide
 - **Manual Preview Push**: Run **Release & Publish Container (GHCR)** manually via `workflow_dispatch` from any branch (UI or `gh workflow run docker-publish.yml --ref <branch> -f preview_suffix=preview`) to publish `:<version>-<suffix>.<run_number>` (and optionally `:<suffix>`) without touching `:latest` or creating a GitHub Release.
 - Note: On the first push to GHCR, GitHub creates the package as **Private** by default. Open the package's **Package settings** in GitHub to change visibility to **Public** if unauthenticated `docker pull` is desired.
 
+## Authentication & User Access Control
+
+Authentication is optional and defaults to `None` (open access) unless `Auth__Provider` is set to one of:
+- `EasyAuth` — trusts Azure App Service / Container Apps Easy Auth headers (`X-MS-CLIENT-PRINCIPAL*`).
+- `EntraId` — in-app Microsoft Entra ID OIDC (`Auth__EntraId__TenantId`, `ClientId`, optional `ClientSecret`).
+- `Oidc` — any standard OpenID Connect provider (`Auth__Oidc__Authority`, `ClientId`, optional `ClientSecret`).
+
+User authorization is backed by the `Users` table (`Admin` / `User` roles and `IsEnabled`):
+- **Allowlist mode** (`Auth__AllowAnyAuthenticatedUser=false`, default): only registered users can access MapDoc; Admins manage users on `/users`.
+- **Open-tenant mode** (`Auth__AllowAnyAuthenticatedUser=true`): any authenticated user is auto-provisioned as `User` on first login (and Admins can still disable accounts).
+- **First Admin setup**: set `Auth__InitialAdminEmail` (comma-separated emails) to seed initial Admins at startup, or leave it blank so the very first authenticated user can claim Admin on the one-time `/setup` screen.
+
+## Deploying to Azure (Bicep Samples)
+
+Ready-to-deploy, thoroughly documented Azure Bicep templates (App Service + Azure SQL + Easy Auth, Container Apps + PostgreSQL + Entra ID, Container Apps + MySQL + Generic OIDC, and Minimal Container Apps + SQLite) live in [`infra/bicep/README.md`](infra/bicep/README.md).
+
 ## Deploying with Azure SQL Server
 
 In `Production` (`ASPNETCORE_ENVIRONMENT=Production`), `appsettings.Production.json` switches `Database:Provider` to `SqlServer` and disables demo sample seeding (only Preset Functoids are seeded).

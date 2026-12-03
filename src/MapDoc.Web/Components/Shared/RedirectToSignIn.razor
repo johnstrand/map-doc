@@ -1,0 +1,16 @@
+@inject NavigationManager Nav
+
+<div class="page-wrap" style="padding:48px 24px; text-align:center; color:var(--text-secondary);">
+    Redirecting to sign in...
+</div>
+
+@code {
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender)
+        {
+            var rel = "/" + Nav.ToBaseRelativePath(Nav.Uri).TrimStart('/');
+            Nav.NavigateTo($"/auth/login?returnUrl={Uri.EscapeDataString(rel)}", forceLoad: true);
+        }
+    }
+}

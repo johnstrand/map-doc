@@ -53,6 +53,7 @@ ENV ASPNETCORE_HTTP_PORTS=8080 \
     ConnectionStrings__Sqlite="Data Source=/data/mapdoc.db" \
     Database__AutoMigrate=true \
     Database__SeedDemoData=false \
+    Auth__Provider=None \
     HttpsRedirection__Enabled=false
 
 EXPOSE 8080
