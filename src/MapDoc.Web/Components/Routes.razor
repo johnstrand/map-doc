@@ -1,6 +1,70 @@
-﻿<Router AppAssembly="typeof(Program).Assembly" NotFoundPage="typeof(Pages.NotFound)">
+﻿@inject IOptions<AuthOptions> AuthOpts
+
+<Router AppAssembly="typeof(Program).Assembly" NotFoundPage="typeof(Pages.NotFound)">
     <Found Context="routeData">
-        <RouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)" />
-        <FocusOnNavigate RouteData="routeData" Selector="h1" />
+        @if (_authEnabled)
+        {
+            <AuthorizeView>
+                <Authorizing>
+                    <div class="page-wrap" style="padding:48px 24px; text-align:center; color:var(--text-secondary);">
+                        Verifying sign-in session...
+                    </div>
+                </Authorizing>
+                <NotAuthorized>
+                    <RedirectToSignIn />
+                </NotAuthorized>
+                <Authorized Context="authState">
+                    @{
+                        var accessStatus = authState.User.FindFirst(AuthPolicies.AccessStatusClaimType)?.Value;
+                    }
+                    @if (accessStatus == nameof(UserAccessOutcome.NeedsInitialAdminSetup) && routeData.PageType != typeof(SetupAdminPage))
+                    {
+                        <LayoutView Layout="typeof(Layout.MainLayout)">
+                            <SetupAdminPage />
+                        </LayoutView>
+                    }
+                    else if ((accessStatus == nameof(UserAccessOutcome.NotAllowed) || accessStatus == nameof(UserAccessOutcome.Disabled)) &&
+                             routeData.PageType != typeof(AccessDeniedPage))
+                    {
+                        <LayoutView Layout="typeof(Layout.MainLayout)">
+                            <AccessDeniedPage />
+                        </LayoutView>
+                    }
+                    else
+                    {
+                        <AuthorizeRouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)">
+                            <NotAuthorized>
+                                <LayoutView Layout="typeof(Layout.MainLayout)">
+                                    <div class="page-wrap" style="max-width:640px; margin:36px auto;">
+                                        <div class="card" style="padding:28px;">
+                                            <h2 style="margin:0 0 8px;">Administrator Access Required</h2>
+                                            <p style="margin:0 0 16px; color:var(--text-secondary);">
+                                                Your account does not have the <strong>Admin</strong> role required to view this page.
+                                            </p>
+                                            <a href="/" class="btn btn-primary">Return to Dashboard</a>
+                                        </div>
+                                    </div>
+                                </LayoutView>
+                            </NotAuthorized>
+                        </AuthorizeRouteView>
+                        <FocusOnNavigate RouteData="routeData" Selector="h1" />
+                    }
+                </Authorized>
+            </AuthorizeView>
+        }
+        else
+        {
+            <RouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)" />
+            <FocusOnNavigate RouteData="routeData" Selector="h1" />
+        }
     </Found>
 </Router>
+
+@code {
+    private bool _authEnabled;
+
+    protected override void OnInitialized()
+    {
+        _authEnabled = AuthOpts.Value.GetProviderKind() != AuthProviderKind.None;
+    }
+}

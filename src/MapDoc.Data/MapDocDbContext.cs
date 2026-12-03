@@ -21,6 +21,7 @@ public sealed class MapDocDbContext(DbContextOptions<MapDocDbContext> options) :
     public DbSet<MappingGridPage> GridPages => Set<MappingGridPage>();
     public DbSet<MappingFunctoidInstance> FunctoidInstances => Set<MappingFunctoidInstance>();
     public DbSet<MappingLink> Links => Set<MappingLink>();
+    public DbSet<AppUser> Users => Set<AppUser>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -201,6 +202,22 @@ public sealed class MapDocDbContext(DbContextOptions<MapDocDbContext> options) :
             b.HasIndex(x => x.GridPageId);
             b.HasIndex(x => x.SourceFunctoidInstanceId);
             b.HasIndex(x => x.TargetFunctoidInstanceId);
+        });
+
+        // ==================== AppUser ====================
+        modelBuilder.Entity<AppUser>(b =>
+        {
+            b.ToTable("Users");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Email).HasMaxLength(320).IsRequired();
+            b.Property(x => x.NormalizedEmail).HasMaxLength(320).IsRequired();
+            b.Property(x => x.ExternalSubjectId).HasMaxLength(256);
+            b.Property(x => x.DisplayName).HasMaxLength(200);
+            b.Property(x => x.IdentityProvider).HasMaxLength(100);
+
+            b.HasIndex(x => x.NormalizedEmail).IsUnique();
+            // Non-unique index so SQL Server allows multiple NULL ExternalSubjectId rows for invited users
+            b.HasIndex(x => x.ExternalSubjectId);
         });
     }
 

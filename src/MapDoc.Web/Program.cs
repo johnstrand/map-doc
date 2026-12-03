@@ -2,16 +2,22 @@ using System.Text;
 using System.Text.Json;
 using MapDoc.Core.ImportExport;
 using MapDoc.Data;
+using MapDoc.Data.Auth;
 using MapDoc.Data.Seeding;
 using MapDoc.Data.Services;
 using MapDoc.Migrations.MySql;
 using MapDoc.Migrations.PostgreSql;
 using MapDoc.Migrations.Sqlite;
 using MapDoc.Migrations.SqlServer;
+using MapDoc.Web.Auth;
 using MapDoc.Web.Components;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -82,6 +88,13 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 });
 
 builder.Services.AddScoped<CatalogService>();
+builder.Services.AddMapDocAuthentication(builder.Configuration);
+
+var startupAuthOptions = builder.Configuration.GetSection(AuthOptions.SectionName).Get<AuthOptions>() ?? new AuthOptions();
+if (!EF.IsDesignTime)
+{
+    startupAuthOptions.Validate();
+}
 
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents()
@@ -102,6 +115,19 @@ if (!EF.IsDesignTime)
     var autoMigrate = app.Configuration.GetValue("Database:AutoMigrate", true);
     var seedDemo = app.Configuration.GetValue("Database:SeedDemoData", app.Environment.IsDevelopment());
     await DatabaseInitializer.InitializeAsync(dbFactory, autoMigrate, seedDemo);
+
+    var authKind = startupAuthOptions.GetProviderKind();
+    app.Logger.LogInformation(
+        "Using auth provider: {AuthProvider} (AllowAnyAuthenticatedUser={AllowAny})",
+        authKind,
+        startupAuthOptions.AllowAnyAuthenticatedUser);
+
+    if (authKind != AuthProviderKind.None && !string.IsNullOrWhiteSpace(startupAuthOptions.InitialAdminEmail))
+    {
+        using var scope = app.Services.CreateScope();
+        var userService = scope.ServiceProvider.GetRequiredService<UserService>();
+        await userService.SeedInitialAdminsAsync(startupAuthOptions.InitialAdminEmail);
+    }
 }
 
 var useHttpsRedirection = app.Configuration.GetValue("HttpsRedirection:Enabled", true);
@@ -120,8 +146,43 @@ if (useHttpsRedirection)
     app.UseHttpsRedirection();
 }
 app.UseAntiforgery();
+if (startupAuthOptions.GetProviderKind() != AuthProviderKind.None)
+{
+    app.UseAuthentication();
+}
+app.UseAuthorization();
 
 app.MapStaticAssets();
+
+app.MapGet("/auth/login", (string? returnUrl, IOptions<AuthOptions> authOpts) =>
+{
+    var safeReturnUrl = IsSafeLocalUrl(returnUrl) ? returnUrl! : "/";
+    var kind = authOpts.Value.GetProviderKind();
+    return kind switch
+    {
+        AuthProviderKind.None => Results.Redirect(safeReturnUrl),
+        AuthProviderKind.EasyAuth => Results.Challenge(
+            new AuthenticationProperties { RedirectUri = safeReturnUrl },
+            [EasyAuthAuthenticationHandler.SchemeName]),
+        _ => Results.Challenge(
+            new AuthenticationProperties { RedirectUri = safeReturnUrl },
+            [OpenIdConnectDefaults.AuthenticationScheme])
+    };
+}).AllowAnonymous();
+
+app.MapGet("/auth/logout", (IOptions<AuthOptions> authOpts) =>
+{
+    var opts = authOpts.Value;
+    return opts.GetProviderKind() switch
+    {
+        AuthProviderKind.EasyAuth => Results.Redirect(
+            string.IsNullOrWhiteSpace(opts.EasyAuth.LogoutPath) ? "/" : opts.EasyAuth.LogoutPath),
+        AuthProviderKind.EntraId or AuthProviderKind.Oidc => Results.SignOut(
+            new AuthenticationProperties { RedirectUri = "/" },
+            [CookieAuthenticationDefaults.AuthenticationScheme, OpenIdConnectDefaults.AuthenticationScheme]),
+        _ => Results.Redirect("/")
+    };
+}).AllowAnonymous();
 
 // Export endpoints for Markdown spec, printable HTML spec, and portable .mapdoc.json bundle
 app.MapGet("/api/export/mappings/{id:guid}/markdown", async (Guid id, CatalogService catalog, CancellationToken ct) =>
@@ -135,7 +196,7 @@ app.MapGet("/api/export/mappings/{id:guid}/markdown", async (Guid id, CatalogSer
     var safeName = SanitizeFileName(mapping.Name) + ".spec.md";
 
     return Results.File(Encoding.UTF8.GetBytes(md), "text/markdown; charset=utf-8", safeName);
-});
+}).RequireAuthorization(AuthPolicies.AppAccess);
 
 app.MapGet("/api/export/mappings/{id:guid}/html", async (Guid id, bool? download, CatalogService catalog, CancellationToken ct) =>
 {
@@ -153,7 +214,7 @@ app.MapGet("/api/export/mappings/{id:guid}/html", async (Guid id, bool? download
     }
 
     return Results.Content(html, "text/html; charset=utf-8");
-});
+}).RequireAuthorization(AuthPolicies.AppAccess);
 
 app.MapGet("/api/export/bundle", async (CatalogService catalog, CancellationToken ct) =>
 {
@@ -167,14 +228,25 @@ app.MapGet("/api/export/bundle", async (CatalogService catalog, CancellationToke
         Encoding.UTF8.GetBytes(json),
         "application/json; charset=utf-8",
         $"mapdoc-catalog-{DateTime.UtcNow:yyyyMMdd-HHmm}.mapdoc.json");
-});
+}).RequireAuthorization(AuthPolicies.AppAccess);
 
-app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
+app.MapGet("/health", () => Results.Ok(new { status = "healthy" })).AllowAnonymous();
 
-app.MapRazorComponents<App>()
+var razorComponents = app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
+if (startupAuthOptions.GetProviderKind() != AuthProviderKind.None)
+{
+    razorComponents.RequireAuthorization(AuthPolicies.AuthenticatedOnly);
+}
+
 app.Run();
+
+static bool IsSafeLocalUrl(string? url) =>
+    !string.IsNullOrWhiteSpace(url) &&
+    url.StartsWith('/') &&
+    !url.StartsWith("//", StringComparison.Ordinal) &&
+    !url.StartsWith("/\\", StringComparison.Ordinal);
 
 static string SanitizeFileName(string name)
 {

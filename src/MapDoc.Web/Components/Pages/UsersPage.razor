@@ -1,0 +1,227 @@
+@page "/users"
+@attribute [Authorize(Policy = AuthPolicies.AdminOnly)]
+@inject UserService Users
+@inject IOptions<AuthOptions> AuthOpts
+@inject AuthenticationStateProvider AuthStateProvider
+
+<PageTitle>Users &amp; Access — MapDoc</PageTitle>
+
+<div class="page-wrap" style="max-width:1040px;">
+    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:16px; flex-wrap:wrap; margin-bottom:18px;">
+        <div>
+            <h1 style="margin:0; font-size:21px;">Users &amp; Access Control</h1>
+            <p style="margin:4px 0 0; color:var(--text-secondary);">
+                Manage allowed users, administrator roles, and account status.
+            </p>
+        </div>
+
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <span class="pill pill-ns">Provider: @_providerKind</span>
+            <span class="status-pill @( _allowAny ? "status-warn" : "status-ok" )">
+                @(_allowAny ? "Mode: Any Authenticated User" : "Mode: Allowlist Only")
+            </span>
+        </div>
+    </div>
+
+    @if (_providerKind == AuthProviderKind.None)
+    {
+        <div class="card" style="padding:20px; margin-bottom:16px;">
+            <strong>Authentication is currently disabled (<code>Auth:Provider = None</code>).</strong>
+            <p style="margin:6px 0 0; color:var(--text-secondary);">
+                Configure <code>Auth__Provider</code> as <code>EasyAuth</code>, <code>EntraId</code>, or <code>Oidc</code> to enforce user sign-in and allowlist permissions. You can still pre-populate allowed users below ahead of enabling auth.
+            </p>
+        </div>
+    }
+
+    @if (!string.IsNullOrWhiteSpace(_banner))
+    {
+        <div style="margin-bottom:14px; padding:9px 12px; border-radius:8px; background:@(_isError ? "var(--err-soft)" : "var(--ok-soft)"); color:@(_isError ? "var(--err)" : "var(--ok)"); font-weight:600; font-size:12.5px;">
+            @_banner
+        </div>
+    }
+
+    <!-- Add Allowed User -->
+    <div class="card" style="margin-bottom:16px;">
+        <h2 style="margin:0 0 12px; font-size:15px;">Add Allowed User</h2>
+        <div style="display:grid; grid-template-columns:1.4fr 1.2fr 0.8fr auto; gap:10px; align-items:end;">
+            <div>
+                <label class="field-label">Email *</label>
+                <input class="input input-sm" placeholder="user@example.com" @bind="_newEmail" />
+            </div>
+            <div>
+                <label class="field-label">Display Name</label>
+                <input class="input input-sm" placeholder="Optional display name" @bind="_newDisplayName" />
+            </div>
+            <div>
+                <label class="field-label">Role</label>
+                <select class="input input-sm" @bind="_newRole">
+                    <option value="@UserRole.User">User</option>
+                    <option value="@UserRole.Admin">Admin</option>
+                </select>
+            </div>
+            <div>
+                <button type="button" class="btn btn-sm btn-primary" @onclick="AddUserAsync">+ Add User</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Users Table -->
+    <div class="card" style="padding:0; overflow-x:auto;">
+        <table style="width:100%; border-collapse:collapse; font-size:13px;">
+            <thead>
+                <tr style="border-bottom:1px solid var(--border-subtle); text-align:left; color:var(--text-secondary); font-size:11.5px;">
+                    <th style="padding:10px 14px;">User</th>
+                    <th style="padding:10px 12px;">Role</th>
+                    <th style="padding:10px 12px;">Status</th>
+                    <th style="padding:10px 12px;">Provider / Subject</th>
+                    <th style="padding:10px 12px;">Last Login (UTC)</th>
+                    <th style="padding:10px 14px; text-align:right;">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                @if (_users.Count == 0)
+                {
+                    <tr>
+                        <td colspan="6" style="padding:24px; text-align:center; color:var(--text-secondary);">
+                            No users registered yet.
+                        </td>
+                    </tr>
+                }
+                else
+                {
+                    @foreach (var u in _users)
+                    {
+                        var isSelf = _currentUserId == u.Id;
+                        <tr style="border-bottom:1px solid var(--border-subtle);">
+                            <td style="padding:10px 14px;">
+                                <div style="font-weight:600;">
+                                    @u.DisplayName
+                                    @if (isSelf)
+                                    {
+                                        <span class="pill pill-ns" style="margin-left:6px;">You</span>
+                                    }
+                                </div>
+                                <div class="mono" style="font-size:11.5px; color:var(--text-secondary);">@u.Email</div>
+                            </td>
+                            <td style="padding:10px 12px;">
+                                <select class="input input-sm" style="width:100px;"
+                                        value="@u.Role"
+                                        @onchange="e => ChangeRoleAsync(u, e)">
+                                    <option value="@UserRole.User">User</option>
+                                    <option value="@UserRole.Admin">Admin</option>
+                                </select>
+                            </td>
+                            <td style="padding:10px 12px;">
+                                <span class="status-pill @(u.IsEnabled ? "status-ok" : "status-err")">
+                                    @(u.IsEnabled ? "Enabled" : "Disabled")
+                                </span>
+                            </td>
+                            <td style="padding:10px 12px; font-size:12px;">
+                                <div>@(string.IsNullOrWhiteSpace(u.IdentityProvider) ? "—" : u.IdentityProvider)</div>
+                                @if (!string.IsNullOrWhiteSpace(u.ExternalSubjectId))
+                                {
+                                    <div class="mono" style="font-size:11px; color:var(--text-muted);" title="@u.ExternalSubjectId">
+                                        @(u.ExternalSubjectId.Length > 18 ? u.ExternalSubjectId[..18] + "…" : u.ExternalSubjectId)
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div style="font-size:11px; color:var(--text-muted);">Pending first sign-in</div>
+                                }
+                            </td>
+                            <td style="padding:10px 12px; font-size:12px; color:var(--text-secondary);">
+                                @(u.LastLoginAtUtc?.ToString("yyyy-MM-dd HH:mm") ?? "Never")
+                            </td>
+                            <td style="padding:10px 14px; text-align:right; white-space:nowrap;">
+                                <button type="button" class="btn btn-xs" style="margin-right:6px;" @onclick="() => ToggleEnabledAsync(u)">
+                                    @(u.IsEnabled ? "Disable" : "Enable")
+                                </button>
+                                <button type="button" class="btn btn-xs btn-danger" @onclick="() => DeleteUserAsync(u)">
+                                    Remove
+                                </button>
+                            </td>
+                        </tr>
+                    }
+                }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@code {
+    private List<AppUser> _users = [];
+    private AuthProviderKind _providerKind;
+    private bool _allowAny;
+    private Guid? _currentUserId;
+
+    private string _newEmail = string.Empty;
+    private string _newDisplayName = string.Empty;
+    private UserRole _newRole = UserRole.User;
+    private string? _banner;
+    private bool _isError;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var opts = AuthOpts.Value;
+        _providerKind = opts.GetProviderKind();
+        _allowAny = opts.AllowAnyAuthenticatedUser;
+
+        var state = await AuthStateProvider.GetAuthenticationStateAsync();
+        var rawId = state.User.FindFirst(AuthPolicies.UserIdClaimType)?.Value;
+        if (Guid.TryParse(rawId, out var parsedId))
+        {
+            _currentUserId = parsedId;
+        }
+
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        _users = await Users.GetUsersAsync();
+    }
+
+    private async Task AddUserAsync()
+    {
+        var (success, _, error) = await Users.AddAllowedUserAsync(_newEmail, _newDisplayName, _newRole);
+        if (!success)
+        {
+            _isError = true;
+            _banner = error;
+            return;
+        }
+
+        _isError = false;
+        _banner = $"Added '{_newEmail.Trim()}' ({_newRole}).";
+        _newEmail = string.Empty;
+        _newDisplayName = string.Empty;
+        _newRole = UserRole.User;
+        await ReloadAsync();
+    }
+
+    private async Task ChangeRoleAsync(AppUser user, ChangeEventArgs e)
+    {
+        if (!Enum.TryParse<UserRole>(e.Value?.ToString(), out var role)) return;
+        var (success, error) = await Users.UpdateUserRoleAsync(user.Id, role);
+        _isError = !success;
+        _banner = success ? $"Updated '{user.Email}' role to {role}." : error;
+        await ReloadAsync();
+    }
+
+    private async Task ToggleEnabledAsync(AppUser user)
+    {
+        var next = !user.IsEnabled;
+        var (success, error) = await Users.SetUserEnabledAsync(user.Id, next);
+        _isError = !success;
+        _banner = success ? $"{(next ? "Enabled" : "Disabled")} '{user.Email}'." : error;
+        await ReloadAsync();
+    }
+
+    private async Task DeleteUserAsync(AppUser user)
+    {
+        var (success, error) = await Users.DeleteUserAsync(user.Id);
+        _isError = !success;
+        _banner = success ? $"Removed '{user.Email}'." : error;
+        await ReloadAsync();
+    }
+}

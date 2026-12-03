@@ -1,0 +1,95 @@
+@page "/setup"
+@attribute [Authorize(Policy = AuthPolicies.AuthenticatedOnly)]
+@inject UserService Users
+@inject IOptions<AuthOptions> AuthOpts
+@inject AuthenticationStateProvider AuthStateProvider
+@inject NavigationManager Nav
+
+<PageTitle>Initial Admin Setup — MapDoc</PageTitle>
+
+<div class="page-wrap" style="max-width:620px; margin:36px auto;">
+    <div class="card" style="padding:28px;">
+        <h1 style="margin:0 0 8px; font-size:20px;">Initial Administrator Setup</h1>
+        <p style="margin:0 0 18px; color:var(--text-secondary);">
+            The MapDoc user catalog is currently empty. You can claim the initial <strong>Admin</strong> role for this instance using your signed-in account. Once claimed, this setup screen locks automatically.
+        </p>
+
+        @if (_identity is not null)
+        {
+            <div style="padding:12px 14px; border-radius:8px; border:1px solid var(--border-subtle); background:var(--bg-elevated); margin-bottom:18px; font-size:13px;">
+                <div style="margin-bottom:6px;"><strong>Display Name:</strong> @_identity.DisplayName</div>
+                <div style="margin-bottom:6px;"><strong>Email:</strong> <code>@(_identity.Email ?? "(not provided by IdP)")</code></div>
+                <div style="margin-bottom:6px;"><strong>External Subject ID:</strong> <code>@(_identity.SubjectId ?? "(none)")</code></div>
+                <div><strong>Identity Provider:</strong> <span class="pill pill-ns">@_identity.IdentityProvider</span></div>
+            </div>
+        }
+
+        @if (!string.IsNullOrWhiteSpace(_error))
+        {
+            <div style="margin-bottom:14px; padding:9px 12px; border-radius:8px; background:var(--err-soft); color:var(--err); font-size:12.5px; font-weight:600;">
+                @_error
+            </div>
+        }
+
+        @if (_alreadyConfigured)
+        {
+            <div style="display:flex; gap:10px;">
+                <a href="/" class="btn btn-primary">Continue to MapDoc</a>
+                <a href="/auth/logout" class="btn">Sign Out</a>
+            </div>
+        }
+        else
+        {
+            <div style="display:flex; gap:10px; align-items:center;">
+                <button type="button" class="btn btn-primary" disabled="@_busy" @onclick="ClaimAsync">
+                    @(_busy ? "Configuring Admin..." : "Claim Initial Admin Access")
+                </button>
+                <a href="/auth/logout" class="btn">Sign Out</a>
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    private ExternalIdentityInfo? _identity;
+    private bool _alreadyConfigured;
+    private bool _busy;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthOpts.Value.GetProviderKind() == AuthProviderKind.None)
+        {
+            Nav.NavigateTo("/", replace: true);
+            return;
+        }
+
+        var state = await AuthStateProvider.GetAuthenticationStateAsync();
+        _identity = ExternalIdentityExtractor.Extract(state.User, AuthOpts.Value);
+        _alreadyConfigured = await Users.HasAnyUsersAsync();
+    }
+
+    private async Task ClaimAsync()
+    {
+        if (_identity is null || _busy) return;
+        _busy = true;
+        _error = null;
+
+        try
+        {
+            var (claimed, _, error) = await Users.ClaimInitialAdminAsync(_identity);
+            if (!claimed)
+            {
+                _error = error ?? "Initial admin has already been configured.";
+                _alreadyConfigured = true;
+                return;
+            }
+
+            Nav.NavigateTo("/", forceLoad: true);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}
