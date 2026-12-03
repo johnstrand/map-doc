@@ -87,7 +87,7 @@
                         </button>
                         @if (!_isNew)
                         {
-                            <button type="button" class="btn btn-sm btn-danger" @onclick="DeleteCurrentTypeAsync">Delete Type</button>
+                            <button type="button" class="btn btn-sm btn-danger" @onclick="OpenDeleteConfirmModal">Delete Type</button>
                         }
                         <button type="button" class="btn btn-sm btn-primary" @onclick="SaveCurrentTypeAsync">Save Type</button>
                     </div>
@@ -235,6 +235,33 @@
     </div>
 }
 
+<!-- DELETE TYPE CONFIRMATION MODAL -->
+@if (_showDeleteConfirmModal && _editingType is not null && !_isNew)
+{
+    <div class="modal-backdrop" @onclick="CloseDeleteConfirmModal">
+        <div class="modal-panel" style="max-width:460px;" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <span>Confirm Delete Type</span>
+                <button type="button" class="btn btn-xs btn-ghost" disabled="@_isDeletingType" @onclick="CloseDeleteConfirmModal">✕</button>
+            </div>
+            <div class="modal-body">
+                <p style="margin:0;">
+                    Are you sure you want to delete <strong>@_editingType.QualifiedName</strong> (@_editingType.Properties.Count properties)?
+                </p>
+                <p style="margin:8px 0 0; font-size:12.5px; color:var(--text-secondary);">
+                    This action cannot be undone. Deletion will be blocked if this type is still referenced by mappings or other types.
+                </p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn" disabled="@_isDeletingType" @onclick="CloseDeleteConfirmModal">Cancel</button>
+                <button type="button" class="btn btn-danger" disabled="@_isDeletingType" @onclick="DeleteCurrentTypeAsync">
+                    @(_isDeletingType ? "Deleting..." : "Delete Type")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
 <!-- IMPORT FROM CODE / SCHEMA MODAL -->
 @if (_showImportModal)
 {
@@ -361,6 +388,8 @@
     private TypeDefinition? _editingType;
     private bool _isNew;
     private bool _showSchemaPreview;
+    private bool _showDeleteConfirmModal;
+    private bool _isDeletingType;
     private string? _statusBanner;
     private bool _isErrorBanner;
 
@@ -428,6 +457,7 @@
     private void SelectType(TypeDefinition t)
     {
         _statusBanner = null;
+        _showDeleteConfirmModal = false;
         Nav.NavigateTo($"/types/{t.Id}");
     }
 
@@ -458,6 +488,7 @@
     private void CreateNewType()
     {
         _statusBanner = null;
+        _showDeleteConfirmModal = false;
         var draft = new TypeDefinition
         {
             Id = Guid.NewGuid(),
@@ -528,21 +559,44 @@
         Nav.NavigateTo($"/types/{saved.Id}", replace: true);
     }
 
-    private async Task DeleteCurrentTypeAsync()
+    private void OpenDeleteConfirmModal()
     {
         if (_editingType is null || _isNew) return;
-        var (deleted, reasons) = await Catalog.DeleteTypeAsync(_editingType.Id);
-        if (!deleted)
-        {
-            _isErrorBanner = true;
-            _statusBanner = "Cannot delete type: " + string.Join(" ", reasons);
-            return;
-        }
+        _showDeleteConfirmModal = true;
+    }
 
-        _editingType = null;
-        _statusBanner = null;
-        await ReloadCatalogAsync();
-        Nav.NavigateTo("/types");
+    private void CloseDeleteConfirmModal()
+    {
+        if (_isDeletingType) return;
+        _showDeleteConfirmModal = false;
+    }
+
+    private async Task DeleteCurrentTypeAsync()
+    {
+        if (_editingType is null || _isNew || _isDeletingType) return;
+        _isDeletingType = true;
+        StateHasChanged();
+
+        try
+        {
+            var (deleted, reasons) = await Catalog.DeleteTypeAsync(_editingType.Id);
+            if (!deleted)
+            {
+                _isErrorBanner = true;
+                _statusBanner = "Cannot delete type: " + string.Join(" ", reasons);
+                return;
+            }
+
+            _editingType = null;
+            _statusBanner = null;
+            await ReloadCatalogAsync();
+            Nav.NavigateTo("/types");
+        }
+        finally
+        {
+            _isDeletingType = false;
+            _showDeleteConfirmModal = false;
+        }
     }
 
     private void OpenQuickCreateTypeModal(TypeDescriptor targetDescriptor)
