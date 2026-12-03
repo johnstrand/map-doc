@@ -40,8 +40,9 @@ This folder contains four ready-to-deploy Bicep templates covering every support
   - Allowed Redirect / Callback URI: `oidcCallbackUrl` output (`https://<aca-fqdn>/signin-oidc`)
   - Allowed Post-Logout Redirect URI: `oidcPostLogoutRedirectUrl` output (`https://<aca-fqdn>/signout-callback-oidc`)
 
-### 3. Access Control & First Admin User (`allowAnyAuthenticatedUser`, `initialAdminEmail`)
+### 3. Access Control & First Admin User (`allowAnyAuthenticatedUser`, `allowAuthenticatedUserAccessRequest`, `initialAdminEmail`)
 - **`allowAnyAuthenticatedUser = false`** (default): Allowlist mode — only users present in MapDoc's `Users` table (managed by Admins on `/users`) can access the app.
+- **`allowAuthenticatedUserAccessRequest = false`** (default): When `allowAnyAuthenticatedUser = false`, setting this to `true` lets authenticated non-users click **Request Access** (with an optional note) instead of hitting a dead-end denial; Admins review requests in **Users → Grants** and **Denied Grants**.
 - **`allowAnyAuthenticatedUser = true`**: Any user who successfully authenticates with your IdP is auto-provisioned as a standard `User` on first login (Admins can still disable individual users on `/users`).
 - **`initialAdminEmail`**: Optional comma-separated email(s) pre-seeded as `Admin` on startup. If left blank (`''`), the very first authenticated user who signs in is shown a one-time **Claim Initial Admin** screen at `/setup` (automatically locked once any user exists in the `Users` table).
 

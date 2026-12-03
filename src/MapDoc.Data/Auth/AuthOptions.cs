@@ -20,6 +20,7 @@ public sealed class AuthOptions
 
     public string Provider { get; set; } = "None";
     public bool AllowAnyAuthenticatedUser { get; set; }
+    public bool AllowAuthenticatedUserAccessRequest { get; set; }
     public string InitialAdminEmail { get; set; } = string.Empty;
 
     public EasyAuthOptions EasyAuth { get; set; } = new();

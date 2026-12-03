@@ -112,6 +112,13 @@ Controls MapDoc user authorization after Entra ID / Easy Auth signs the user in:
 param allowAnyAuthenticatedUser bool = false
 
 @description('''
+Allows authenticated users who are not yet in the Users table to submit a self-service access request (requires allowAnyAuthenticatedUser = false):
+- false (default): Unknown authenticated users see "Access Not Authorized" and must be pre-added by an Admin.
+- true: Unknown authenticated users can click "Request Access" (with an optional note); Admins can Grant or Deny in /users -> Grants & Denied Grants.
+''')
+param allowAuthenticatedUserAccessRequest bool = false
+
+@description('''
 Optional comma-separated email address(es) seeded as enabled Admin users on startup (e.g., "alice@contoso.com").
 If left empty, the first signed-in user will see a one-time "Claim Initial Admin" screen on `/setup`.
 ''')
@@ -209,6 +216,10 @@ resource webApp 'Microsoft.Web/sites@2023-12-01' = {
         {
           name: 'Auth__AllowAnyAuthenticatedUser'
           value: string(allowAnyAuthenticatedUser)
+        }
+        {
+          name: 'Auth__AllowAuthenticatedUserAccessRequest'
+          value: string(allowAuthenticatedUserAccessRequest)
         }
         {
           name: 'Auth__InitialAdminEmail'

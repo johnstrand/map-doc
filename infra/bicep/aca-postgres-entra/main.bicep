@@ -104,6 +104,13 @@ Controls MapDoc user authorization after Entra ID signs the user in:
 param allowAnyAuthenticatedUser bool = false
 
 @description('''
+Allows authenticated users who are not yet in the Users table to submit a self-service access request (requires allowAnyAuthenticatedUser = false):
+- false (default): Unknown authenticated users see "Access Not Authorized" and must be pre-added by an Admin.
+- true: Unknown authenticated users can submit an access request; Admins review pending/denied requests in /users -> Grants & Denied Grants.
+''')
+param allowAuthenticatedUserAccessRequest bool = false
+
+@description('''
 Optional comma-separated email(s) seeded as enabled Admin users at startup (e.g., "alice@contoso.com").
 Leave empty to let the first authenticated user claim Admin on the one-time /setup screen.
 ''')
@@ -159,6 +166,10 @@ var containerEnv = concat(
     {
       name: 'Auth__AllowAnyAuthenticatedUser'
       value: string(allowAnyAuthenticatedUser)
+    }
+    {
+      name: 'Auth__AllowAuthenticatedUserAccessRequest'
+      value: string(allowAuthenticatedUserAccessRequest)
     }
     {
       name: 'Auth__InitialAdminEmail'

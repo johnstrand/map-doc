@@ -31,10 +31,10 @@ RUN set -eu; \
     dotnet publish src/MapDoc.Web/MapDoc.Web.csproj \
         -c Release \
         ${ARCH_ARGS} \
-        --no-restore \
         --no-self-contained \
         -o /app/publish \
-        /p:UseAppHost=false
+        /p:UseAppHost=false; \
+    test -f /app/publish/wwwroot/_framework/blazor.web.js
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 LABEL org.opencontainers.image.title="json-map-documenter" \

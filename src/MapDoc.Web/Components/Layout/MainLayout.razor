@@ -1,6 +1,8 @@
 ﻿@inherits LayoutComponentBase
 @inject IJSRuntime JS
 @inject IOptions<AuthOptions> AuthOpts
+@inject AuthenticationStateProvider AuthStateProvider
+@inject UserService Users
 @implements IAsyncDisposable
 
 <div class="app-shell">
@@ -20,7 +22,13 @@
                 {
                     <AuthorizeView Policy="@AuthPolicies.AdminOnly">
                         <Authorized>
-                            <NavLink href="users">Users</NavLink>
+                            <NavLink href="users">
+                                Users
+                                @if (_pendingRequestCount > 0)
+                                {
+                                    <span class="pill pill-ns" style="margin-left:5px; font-size:10.5px; padding:1px 6px;">@_pendingRequestCount</span>
+                                }
+                            </NavLink>
                         </Authorized>
                     </AuthorizeView>
                 }
@@ -75,10 +83,19 @@
     private IJSObjectReference? _module;
     private string _theme = "dark";
     private bool _authEnabled;
+    private int _pendingRequestCount;
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
         _authEnabled = AuthOpts.Value.GetProviderKind() != AuthProviderKind.None;
+        if (_authEnabled)
+        {
+            var state = await AuthStateProvider.GetAuthenticationStateAsync();
+            if (state.User.IsInRole(nameof(UserRole.Admin)))
+            {
+                (_pendingRequestCount, _) = await Users.GetAccessRequestCountsAsync();
+            }
+        }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
