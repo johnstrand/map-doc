@@ -9,7 +9,9 @@ public enum UserAccessOutcome
     Allowed = 0,
     NeedsInitialAdminSetup = 1,
     NotAllowed = 2,
-    Disabled = 3
+    Disabled = 3,
+    PendingApproval = 4,
+    Denied = 5
 }
 
 public sealed record UserAccessResolution(UserAccessOutcome Outcome, AppUser? User);
@@ -53,10 +55,17 @@ public sealed class UserService(IDbContextFactory<MapDocDbContext> dbFactory)
                 var normalized = AppUser.NormalizeEmail(trimmed);
                 if (existing.TryGetValue(normalized, out var existingUser))
                 {
-                    if (existingUser.Role != UserRole.Admin || !existingUser.IsEnabled)
+                    var wasInactive = existingUser.AccessStatus != UserAccessStatus.Active;
+                    if (existingUser.Role != UserRole.Admin || !existingUser.IsEnabled || wasInactive)
                     {
+                        existingUser.AccessStatus = UserAccessStatus.Active;
                         existingUser.Role = UserRole.Admin;
                         existingUser.IsEnabled = true;
+                        if (wasInactive)
+                        {
+                            existingUser.AccessReviewedAtUtc = now;
+                            existingUser.AccessReviewedBy = "Configured";
+                        }
                         existingUser.UpdatedAtUtc = now;
                     }
                 }
@@ -84,7 +93,7 @@ public sealed class UserService(IDbContextFactory<MapDocDbContext> dbFactory)
     public async Task<bool> HasAnyUsersAsync(CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-        return await db.Users.AnyAsync(ct);
+        return await db.Users.AnyAsync(u => u.AccessStatus == UserAccessStatus.Active, ct);
     }
 
     public async Task<UserAccessResolution> ResolveAccessAsync(
@@ -100,24 +109,30 @@ public sealed class UserService(IDbContextFactory<MapDocDbContext> dbFactory)
             await using var db = await dbFactory.CreateDbContextAsync(ct);
             var now = DateTime.UtcNow;
 
-            AppUser? matched = null;
-            if (!string.IsNullOrWhiteSpace(identity.SubjectId))
-            {
-                matched = await db.Users.FirstOrDefaultAsync(u => u.ExternalSubjectId == identity.SubjectId, ct);
-            }
-
-            var normalizedEmail = string.IsNullOrWhiteSpace(identity.Email)
-                ? null
-                : AppUser.NormalizeEmail(identity.Email);
-
-            if (matched is null && normalizedEmail is not null)
-            {
-                matched = await db.Users.FirstOrDefaultAsync(u => u.NormalizedEmail == normalizedEmail, ct);
-            }
+            var matched = await FindMatchedUserAsync(db, identity, ct);
 
             if (matched is not null)
             {
+                if (matched.AccessStatus == UserAccessStatus.Denied)
+                {
+                    return new UserAccessResolution(UserAccessOutcome.Denied, matched);
+                }
+
                 bool dirty = false;
+
+                if (matched.AccessStatus == UserAccessStatus.PendingApproval)
+                {
+                    if (!allowAnyAuthenticatedUser)
+                    {
+                        return new UserAccessResolution(UserAccessOutcome.PendingApproval, matched);
+                    }
+
+                    matched.AccessStatus = UserAccessStatus.Active;
+                    matched.IsEnabled = true;
+                    matched.AccessReviewedAtUtc = now;
+                    matched.AccessReviewedBy = "AutoApproved";
+                    dirty = true;
+                }
 
                 if (string.IsNullOrWhiteSpace(matched.ExternalSubjectId) && !string.IsNullOrWhiteSpace(identity.SubjectId))
                 {
@@ -164,7 +179,7 @@ public sealed class UserService(IDbContextFactory<MapDocDbContext> dbFactory)
                     : new UserAccessResolution(UserAccessOutcome.Disabled, matched);
             }
 
-            if (!await db.Users.AnyAsync(ct))
+            if (!await db.Users.AnyAsync(u => u.AccessStatus == UserAccessStatus.Active, ct))
             {
                 return new UserAccessResolution(UserAccessOutcome.NeedsInitialAdminSetup, null);
             }
@@ -187,7 +202,7 @@ public sealed class UserService(IDbContextFactory<MapDocDbContext> dbFactory)
     {
         return await ExecuteInTransactionAsync(async (db, token) =>
         {
-            if (await db.Users.AnyAsync(token))
+            if (await db.Users.AnyAsync(u => u.AccessStatus == UserAccessStatus.Active, token))
             {
                 return (false, (AppUser?)null, "An initial admin user has already been configured.");
             }
@@ -205,15 +220,150 @@ public sealed class UserService(IDbContextFactory<MapDocDbContext> dbFactory)
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         return await db.Users
             .AsNoTracking()
+            .Where(u => u.AccessStatus == UserAccessStatus.Active)
             .OrderByDescending(u => u.Role)
             .ThenBy(u => u.Email)
             .ToListAsync(ct);
+    }
+
+    public async Task<List<AppUser>> GetAccessRequestsAsync(UserAccessStatus status, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var query = db.Users
+            .AsNoTracking()
+            .Where(u => u.AccessStatus == status);
+
+        return status == UserAccessStatus.PendingApproval
+            ? await query.OrderByDescending(u => u.AccessRequestedAtUtc ?? u.CreatedAtUtc).ThenBy(u => u.Email).ToListAsync(ct)
+            : await query.OrderByDescending(u => u.AccessReviewedAtUtc ?? u.UpdatedAtUtc).ThenBy(u => u.Email).ToListAsync(ct);
+    }
+
+    public async Task<(int PendingCount, int DeniedCount)> GetAccessRequestCountsAsync(CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var pending = await db.Users.CountAsync(u => u.AccessStatus == UserAccessStatus.PendingApproval, ct);
+        var denied = await db.Users.CountAsync(u => u.AccessStatus == UserAccessStatus.Denied, ct);
+        return (pending, denied);
+    }
+
+    public async Task<(bool Success, AppUser? User, string? Error)> SubmitAccessRequestAsync(
+        ExternalIdentityInfo identity,
+        string? note,
+        bool allowRequests,
+        bool allowAnyAuthenticatedUser,
+        CancellationToken ct = default)
+    {
+        if (!allowRequests || allowAnyAuthenticatedUser)
+        {
+            return (false, null, "Access requests are currently disabled.");
+        }
+
+        var cleanNote = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
+        if (cleanNote is { Length: > 500 })
+        {
+            cleanNote = cleanNote[..500];
+        }
+
+        return await ExecuteInTransactionAsync(async (db, token) =>
+        {
+            var existing = await FindMatchedUserAsync(db, identity, token);
+            if (existing is not null)
+            {
+                return existing.AccessStatus switch
+                {
+                    UserAccessStatus.Denied => (false, existing,
+                        "Your access request was previously denied. You cannot apply again unless an administrator removes your denied record."),
+                    UserAccessStatus.PendingApproval => (true, existing, (string?)null),
+                    _ => (false, existing, existing.IsEnabled
+                        ? "Your account already has access."
+                        : "Your account has been disabled by an administrator.")
+                };
+            }
+
+            if (!await db.Users.AnyAsync(u => u.AccessStatus == UserAccessStatus.Active, token))
+            {
+                return (false, (AppUser?)null, "Initial administrator setup is required before requesting access.");
+            }
+
+            var now = DateTime.UtcNow;
+            var pending = BuildUserFromIdentity(identity, UserRole.User, now);
+            pending.AccessStatus = UserAccessStatus.PendingApproval;
+            pending.IsEnabled = true;
+            pending.LastLoginAtUtc = null;
+            pending.AccessRequestNote = cleanNote;
+            pending.AccessRequestedAtUtc = now;
+
+            db.Users.Add(pending);
+            await db.SaveChangesAsync(token);
+            return (true, pending, (string?)null);
+        }, ct);
+    }
+
+    public async Task<(bool Success, string? Error)> ApproveAccessRequestAsync(
+        Guid userId,
+        UserRole role,
+        string? reviewedBy = null,
+        CancellationToken ct = default)
+    {
+        return await ExecuteInTransactionAsync(async (db, token) =>
+        {
+            var user = await db.Users.FirstOrDefaultAsync(u => u.Id == userId, token);
+            if (user is null)
+            {
+                return (false, "User request not found.");
+            }
+
+            var now = DateTime.UtcNow;
+            user.AccessStatus = UserAccessStatus.Active;
+            user.Role = role;
+            user.IsEnabled = true;
+            user.AccessReviewedAtUtc = now;
+            user.AccessReviewedBy = NormalizeReviewer(reviewedBy);
+            user.UpdatedAtUtc = now;
+            await db.SaveChangesAsync(token);
+            return (true, (string?)null);
+        }, ct);
+    }
+
+    public async Task<(bool Success, string? Error)> DenyAccessRequestAsync(
+        Guid userId,
+        string? reviewedBy = null,
+        CancellationToken ct = default)
+    {
+        return await ExecuteInTransactionAsync(async (db, token) =>
+        {
+            var user = await db.Users.FirstOrDefaultAsync(u => u.Id == userId, token);
+            if (user is null)
+            {
+                return (false, "User request not found.");
+            }
+
+            if (user.AccessStatus == UserAccessStatus.Active)
+            {
+                return (false, "Cannot deny an active user. Disable or remove them instead.");
+            }
+
+            if (user.AccessStatus == UserAccessStatus.Denied)
+            {
+                return (true, (string?)null);
+            }
+
+            var now = DateTime.UtcNow;
+            user.AccessStatus = UserAccessStatus.Denied;
+            user.IsEnabled = false;
+            user.AccessReviewedAtUtc = now;
+            user.AccessReviewedBy = NormalizeReviewer(reviewedBy);
+            user.UpdatedAtUtc = now;
+            await db.SaveChangesAsync(token);
+            return (true, (string?)null);
+        }, ct);
     }
 
     public async Task<(bool Success, AppUser? User, string? Error)> AddAllowedUserAsync(
         string email,
         string displayName,
         UserRole role,
+        string? reviewedBy = null,
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(email))
@@ -225,29 +375,50 @@ public sealed class UserService(IDbContextFactory<MapDocDbContext> dbFactory)
         var normalized = AppUser.NormalizeEmail(trimmedEmail);
         var trimmedName = string.IsNullOrWhiteSpace(displayName) ? trimmedEmail : displayName.Trim();
 
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        if (await db.Users.AnyAsync(u => u.NormalizedEmail == normalized, ct))
+        return await ExecuteInTransactionAsync(async (db, token) =>
         {
-            return (false, null, $"A user with email '{trimmedEmail}' already exists.");
-        }
+            var now = DateTime.UtcNow;
+            var existing = await db.Users.FirstOrDefaultAsync(u => u.NormalizedEmail == normalized, token);
+            if (existing is not null)
+            {
+                if (existing.AccessStatus == UserAccessStatus.Active)
+                {
+                    return (false, (AppUser?)null, $"A user with email '{trimmedEmail}' already exists.");
+                }
 
-        var now = DateTime.UtcNow;
-        var user = new AppUser
-        {
-            Id = Guid.NewGuid(),
-            Email = trimmedEmail,
-            NormalizedEmail = normalized,
-            DisplayName = trimmedName,
-            IdentityProvider = "Invited",
-            Role = role,
-            IsEnabled = true,
-            CreatedAtUtc = now,
-            UpdatedAtUtc = now
-        };
+                // Silently convert previously Denied or PendingApproval records into Active users
+                existing.AccessStatus = UserAccessStatus.Active;
+                existing.Role = role;
+                existing.IsEnabled = true;
+                if (!string.IsNullOrWhiteSpace(displayName))
+                {
+                    existing.DisplayName = displayName.Trim();
+                }
+                existing.AccessReviewedAtUtc = now;
+                existing.AccessReviewedBy = NormalizeReviewer(reviewedBy);
+                existing.UpdatedAtUtc = now;
+                await db.SaveChangesAsync(token);
+                return (true, existing, (string?)null);
+            }
 
-        db.Users.Add(user);
-        await db.SaveChangesAsync(ct);
-        return (true, user, null);
+            var user = new AppUser
+            {
+                Id = Guid.NewGuid(),
+                Email = trimmedEmail,
+                NormalizedEmail = normalized,
+                DisplayName = trimmedName,
+                IdentityProvider = "Invited",
+                Role = role,
+                IsEnabled = true,
+                AccessStatus = UserAccessStatus.Active,
+                CreatedAtUtc = now,
+                UpdatedAtUtc = now
+            };
+
+            db.Users.Add(user);
+            await db.SaveChangesAsync(token);
+            return (true, user, (string?)null);
+        }, ct);
     }
 
     public async Task<(bool Success, string? Error)> UpdateUserRoleAsync(
@@ -268,10 +439,10 @@ public sealed class UserService(IDbContextFactory<MapDocDbContext> dbFactory)
                 return (true, (string?)null);
             }
 
-            if (user.Role == UserRole.Admin && user.IsEnabled && newRole != UserRole.Admin)
+            if (user.Role == UserRole.Admin && user.IsEnabled && user.AccessStatus == UserAccessStatus.Active && newRole != UserRole.Admin)
             {
                 var otherAdmins = await db.Users.CountAsync(
-                    u => u.Id != userId && u.Role == UserRole.Admin && u.IsEnabled,
+                    u => u.Id != userId && u.Role == UserRole.Admin && u.IsEnabled && u.AccessStatus == UserAccessStatus.Active,
                     token);
                 if (otherAdmins == 0)
                 {
@@ -304,10 +475,10 @@ public sealed class UserService(IDbContextFactory<MapDocDbContext> dbFactory)
                 return (true, (string?)null);
             }
 
-            if (!isEnabled && user.Role == UserRole.Admin)
+            if (!isEnabled && user.Role == UserRole.Admin && user.AccessStatus == UserAccessStatus.Active)
             {
                 var otherAdmins = await db.Users.CountAsync(
-                    u => u.Id != userId && u.Role == UserRole.Admin && u.IsEnabled,
+                    u => u.Id != userId && u.Role == UserRole.Admin && u.IsEnabled && u.AccessStatus == UserAccessStatus.Active,
                     token);
                 if (otherAdmins == 0)
                 {
@@ -334,10 +505,10 @@ public sealed class UserService(IDbContextFactory<MapDocDbContext> dbFactory)
                 return (true, (string?)null);
             }
 
-            if (user.Role == UserRole.Admin && user.IsEnabled)
+            if (user.Role == UserRole.Admin && user.IsEnabled && user.AccessStatus == UserAccessStatus.Active)
             {
                 var otherAdmins = await db.Users.CountAsync(
-                    u => u.Id != userId && u.Role == UserRole.Admin && u.IsEnabled,
+                    u => u.Id != userId && u.Role == UserRole.Admin && u.IsEnabled && u.AccessStatus == UserAccessStatus.Active,
                     token);
                 if (otherAdmins == 0)
                 {
@@ -349,6 +520,37 @@ public sealed class UserService(IDbContextFactory<MapDocDbContext> dbFactory)
             await db.SaveChangesAsync(token);
             return (true, (string?)null);
         }, ct);
+    }
+
+    private static async Task<AppUser?> FindMatchedUserAsync(
+        MapDocDbContext db,
+        ExternalIdentityInfo identity,
+        CancellationToken ct)
+    {
+        AppUser? matched = null;
+        if (!string.IsNullOrWhiteSpace(identity.SubjectId))
+        {
+            matched = await db.Users.FirstOrDefaultAsync(u => u.ExternalSubjectId == identity.SubjectId, ct);
+        }
+
+        if (matched is null && !string.IsNullOrWhiteSpace(identity.Email))
+        {
+            var normalizedEmail = AppUser.NormalizeEmail(identity.Email);
+            matched = await db.Users.FirstOrDefaultAsync(u => u.NormalizedEmail == normalizedEmail, ct);
+        }
+
+        return matched;
+    }
+
+    private static string? NormalizeReviewer(string? reviewedBy)
+    {
+        if (string.IsNullOrWhiteSpace(reviewedBy))
+        {
+            return null;
+        }
+
+        var trimmed = reviewedBy.Trim();
+        return trimmed.Length > 320 ? trimmed[..320] : trimmed;
     }
 
     private static AppUser BuildUserFromIdentity(ExternalIdentityInfo identity, UserRole role, DateTime now)

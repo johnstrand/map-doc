@@ -27,6 +27,9 @@ param entraClientId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
 // false = allowlist only (Users table); true = any authenticated Entra user is auto-provisioned as User
 param allowAnyAuthenticatedUser = false
 
+// true = unknown authenticated users can submit self-service access requests (only applies when allowAnyAuthenticatedUser = false)
+param allowAuthenticatedUserAccessRequest = false
+
 // Optional: seed your first Admin email now, or leave '' to claim Admin on first login at /setup
 param initialAdminEmail = 'admin@contoso.com'
 

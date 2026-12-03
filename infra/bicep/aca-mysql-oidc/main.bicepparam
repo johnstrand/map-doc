@@ -30,6 +30,9 @@ param oidcScopes = 'openid profile email'
 // false = allowlist only (Users table); true = any authenticated OIDC user is allowed
 param allowAnyAuthenticatedUser = false
 
+// true = unknown authenticated users can submit self-service access requests (only applies when allowAnyAuthenticatedUser = false)
+param allowAuthenticatedUserAccessRequest = false
+
 // Optional: pre-seed Admin email, or leave '' to claim Admin on first login at /setup
 param initialAdminEmail = 'admin@example.com'
 

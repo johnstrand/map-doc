@@ -20,6 +20,10 @@
             <span class="status-pill @( _allowAny ? "status-warn" : "status-ok" )">
                 @(_allowAny ? "Mode: Any Authenticated User" : "Mode: Allowlist Only")
             </span>
+            @if (_allowAccessRequests && !_allowAny)
+            {
+                <span class="status-pill status-ok">Access Requests: Enabled</span>
+            }
         </div>
     </div>
 
@@ -40,119 +44,318 @@
         </div>
     }
 
-    <!-- Add Allowed User -->
-    <div class="card" style="margin-bottom:16px;">
-        <h2 style="margin:0 0 12px; font-size:15px;">Add Allowed User</h2>
-        <div style="display:grid; grid-template-columns:1.4fr 1.2fr 0.8fr auto; gap:10px; align-items:end;">
-            <div>
-                <label class="field-label">Email *</label>
-                <input class="input input-sm" placeholder="user@example.com" @bind="_newEmail" />
-            </div>
-            <div>
-                <label class="field-label">Display Name</label>
-                <input class="input input-sm" placeholder="Optional display name" @bind="_newDisplayName" />
-            </div>
-            <div>
-                <label class="field-label">Role</label>
-                <select class="input input-sm" @bind="_newRole">
-                    <option value="@UserRole.User">User</option>
-                    <option value="@UserRole.Admin">Admin</option>
-                </select>
-            </div>
-            <div>
-                <button type="button" class="btn btn-sm btn-primary" @onclick="AddUserAsync">+ Add User</button>
+    @if (_showRequestTabs)
+    {
+        <div style="display:flex; gap:8px; margin-bottom:16px; flex-wrap:wrap;">
+            <button type="button"
+                    class="btn btn-sm @(_activeTab == TabUsers ? "btn-primary" : "")"
+                    @onclick="() => _activeTab = TabUsers">
+                Users (@_users.Count)
+            </button>
+            <button type="button"
+                    class="btn btn-sm @(_activeTab == TabGrants ? "btn-primary" : "")"
+                    @onclick="() => _activeTab = TabGrants">
+                Grants
+                @if (_pendingRequests.Count > 0)
+                {
+                    <span class="pill pill-ns" style="margin-left:4px;">@_pendingRequests.Count</span>
+                }
+            </button>
+            <button type="button"
+                    class="btn btn-sm @(_activeTab == TabDeniedGrants ? "btn-primary" : "")"
+                    @onclick="() => _activeTab = TabDeniedGrants">
+                Denied Grants (@_deniedRequests.Count)
+            </button>
+        </div>
+    }
+
+    @if (_activeTab == TabUsers || !_showRequestTabs)
+    {
+        <!-- Add Allowed User -->
+        <div class="card" style="margin-bottom:16px;">
+            <h2 style="margin:0 0 12px; font-size:15px;">Add Allowed User</h2>
+            <div style="display:grid; grid-template-columns:1.4fr 1.2fr 0.8fr auto; gap:10px; align-items:end;">
+                <div>
+                    <label class="field-label">Email *</label>
+                    <input class="input input-sm" placeholder="user@example.com" @bind="_newEmail" />
+                </div>
+                <div>
+                    <label class="field-label">Display Name</label>
+                    <input class="input input-sm" placeholder="Optional display name" @bind="_newDisplayName" />
+                </div>
+                <div>
+                    <label class="field-label">Role</label>
+                    <select class="input input-sm" @bind="_newRole">
+                        <option value="@UserRole.User">User</option>
+                        <option value="@UserRole.Admin">Admin</option>
+                    </select>
+                </div>
+                <div>
+                    <button type="button" class="btn btn-sm btn-primary" @onclick="AddUserAsync">+ Add User</button>
+                </div>
             </div>
         </div>
-    </div>
 
-    <!-- Users Table -->
-    <div class="card" style="padding:0; overflow-x:auto;">
-        <table style="width:100%; border-collapse:collapse; font-size:13px;">
-            <thead>
-                <tr style="border-bottom:1px solid var(--border-subtle); text-align:left; color:var(--text-secondary); font-size:11.5px;">
-                    <th style="padding:10px 14px;">User</th>
-                    <th style="padding:10px 12px;">Role</th>
-                    <th style="padding:10px 12px;">Status</th>
-                    <th style="padding:10px 12px;">Provider / Subject</th>
-                    <th style="padding:10px 12px;">Last Login (UTC)</th>
-                    <th style="padding:10px 14px; text-align:right;">Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                @if (_users.Count == 0)
-                {
-                    <tr>
-                        <td colspan="6" style="padding:24px; text-align:center; color:var(--text-secondary);">
-                            No users registered yet.
-                        </td>
+        <!-- Users Table -->
+        <div class="card" style="padding:0; overflow-x:auto;">
+            <table style="width:100%; border-collapse:collapse; font-size:13px;">
+                <thead>
+                    <tr style="border-bottom:1px solid var(--border-subtle); text-align:left; color:var(--text-secondary); font-size:11.5px;">
+                        <th style="padding:10px 14px;">User</th>
+                        <th style="padding:10px 12px;">Role</th>
+                        <th style="padding:10px 12px;">Status</th>
+                        <th style="padding:10px 12px;">Provider / Subject</th>
+                        <th style="padding:10px 12px;">Last Login (UTC)</th>
+                        <th style="padding:10px 14px; text-align:right;">Actions</th>
                     </tr>
-                }
-                else
-                {
-                    @foreach (var u in _users)
+                </thead>
+                <tbody>
+                    @if (_users.Count == 0)
                     {
-                        var isSelf = _currentUserId == u.Id;
-                        <tr style="border-bottom:1px solid var(--border-subtle);">
-                            <td style="padding:10px 14px;">
-                                <div style="font-weight:600;">
-                                    @u.DisplayName
-                                    @if (isSelf)
-                                    {
-                                        <span class="pill pill-ns" style="margin-left:6px;">You</span>
-                                    }
-                                </div>
-                                <div class="mono" style="font-size:11.5px; color:var(--text-secondary);">@u.Email</div>
-                            </td>
-                            <td style="padding:10px 12px;">
-                                <select class="input input-sm" style="width:100px;"
-                                        value="@u.Role"
-                                        @onchange="e => ChangeRoleAsync(u, e)">
-                                    <option value="@UserRole.User">User</option>
-                                    <option value="@UserRole.Admin">Admin</option>
-                                </select>
-                            </td>
-                            <td style="padding:10px 12px;">
-                                <span class="status-pill @(u.IsEnabled ? "status-ok" : "status-err")">
-                                    @(u.IsEnabled ? "Enabled" : "Disabled")
-                                </span>
-                            </td>
-                            <td style="padding:10px 12px; font-size:12px;">
-                                <div>@(string.IsNullOrWhiteSpace(u.IdentityProvider) ? "—" : u.IdentityProvider)</div>
-                                @if (!string.IsNullOrWhiteSpace(u.ExternalSubjectId))
-                                {
-                                    <div class="mono" style="font-size:11px; color:var(--text-muted);" title="@u.ExternalSubjectId">
-                                        @(u.ExternalSubjectId.Length > 18 ? u.ExternalSubjectId[..18] + "…" : u.ExternalSubjectId)
-                                    </div>
-                                }
-                                else
-                                {
-                                    <div style="font-size:11px; color:var(--text-muted);">Pending first sign-in</div>
-                                }
-                            </td>
-                            <td style="padding:10px 12px; font-size:12px; color:var(--text-secondary);">
-                                @(u.LastLoginAtUtc?.ToString("yyyy-MM-dd HH:mm") ?? "Never")
-                            </td>
-                            <td style="padding:10px 14px; text-align:right; white-space:nowrap;">
-                                <button type="button" class="btn btn-xs" style="margin-right:6px;" @onclick="() => ToggleEnabledAsync(u)">
-                                    @(u.IsEnabled ? "Disable" : "Enable")
-                                </button>
-                                <button type="button" class="btn btn-xs btn-danger" @onclick="() => DeleteUserAsync(u)">
-                                    Remove
-                                </button>
+                        <tr>
+                            <td colspan="6" style="padding:24px; text-align:center; color:var(--text-secondary);">
+                                No users registered yet.
                             </td>
                         </tr>
                     }
-                }
-            </tbody>
-        </table>
-    </div>
+                    else
+                    {
+                        @foreach (var u in _users)
+                        {
+                            var isSelf = _currentUserId == u.Id;
+                            <tr style="border-bottom:1px solid var(--border-subtle);">
+                                <td style="padding:10px 14px;">
+                                    <div style="font-weight:600;">
+                                        @u.DisplayName
+                                        @if (isSelf)
+                                        {
+                                            <span class="pill pill-ns" style="margin-left:6px;">You</span>
+                                        }
+                                    </div>
+                                    <div class="mono" style="font-size:11.5px; color:var(--text-secondary);">@u.Email</div>
+                                </td>
+                                <td style="padding:10px 12px;">
+                                    <select class="input input-sm" style="width:100px;"
+                                            value="@u.Role"
+                                            @onchange="e => ChangeRoleAsync(u, e)">
+                                        <option value="@UserRole.User">User</option>
+                                        <option value="@UserRole.Admin">Admin</option>
+                                    </select>
+                                </td>
+                                <td style="padding:10px 12px;">
+                                    <span class="status-pill @(u.IsEnabled ? "status-ok" : "status-err")">
+                                        @(u.IsEnabled ? "Enabled" : "Disabled")
+                                    </span>
+                                </td>
+                                <td style="padding:10px 12px; font-size:12px;">
+                                    <div>@(string.IsNullOrWhiteSpace(u.IdentityProvider) ? "—" : u.IdentityProvider)</div>
+                                    @if (!string.IsNullOrWhiteSpace(u.ExternalSubjectId))
+                                    {
+                                        <div class="mono" style="font-size:11px; color:var(--text-muted);" title="@u.ExternalSubjectId">
+                                            @(u.ExternalSubjectId.Length > 18 ? u.ExternalSubjectId[..18] + "…" : u.ExternalSubjectId)
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <div style="font-size:11px; color:var(--text-muted);">Pending first sign-in</div>
+                                    }
+                                </td>
+                                <td style="padding:10px 12px; font-size:12px; color:var(--text-secondary);">
+                                    @(u.LastLoginAtUtc?.ToString("yyyy-MM-dd HH:mm") ?? "Never")
+                                </td>
+                                <td style="padding:10px 14px; text-align:right; white-space:nowrap;">
+                                    <button type="button" class="btn btn-xs" style="margin-right:6px;" @onclick="() => ToggleEnabledAsync(u)">
+                                        @(u.IsEnabled ? "Disable" : "Enable")
+                                    </button>
+                                    <button type="button" class="btn btn-xs btn-danger" @onclick="() => DeleteUserAsync(u)">
+                                        Remove
+                                    </button>
+                                </td>
+                            </tr>
+                        }
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+    else if (_activeTab == TabGrants)
+    {
+        @if (!_allowAccessRequests || _allowAny)
+        {
+            <div class="card" style="padding:14px 16px; margin-bottom:16px; font-size:13px; color:var(--text-secondary);">
+                Self-service access requests are currently disabled (<code>Auth__AllowAuthenticatedUserAccessRequest=false</code> or open-tenant mode). Existing pending requests can still be granted or denied below.
+            </div>
+        }
+
+        <div class="card" style="padding:0; overflow-x:auto;">
+            <table style="width:100%; border-collapse:collapse; font-size:13px;">
+                <thead>
+                    <tr style="border-bottom:1px solid var(--border-subtle); text-align:left; color:var(--text-secondary); font-size:11.5px;">
+                        <th style="padding:10px 14px;">Requester</th>
+                        <th style="padding:10px 12px;">Provider / Subject</th>
+                        <th style="padding:10px 12px;">Request Note</th>
+                        <th style="padding:10px 12px;">Requested (UTC)</th>
+                        <th style="padding:10px 12px;">Grant Role</th>
+                        <th style="padding:10px 14px; text-align:right;">Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (_pendingRequests.Count == 0)
+                    {
+                        <tr>
+                            <td colspan="6" style="padding:24px; text-align:center; color:var(--text-secondary);">
+                                No pending access requests.
+                            </td>
+                        </tr>
+                    }
+                    else
+                    {
+                        @foreach (var req in _pendingRequests)
+                        {
+                            var selectedRole = GetSelectedGrantRole(req.Id);
+                            <tr style="border-bottom:1px solid var(--border-subtle);">
+                                <td style="padding:10px 14px;">
+                                    <div style="font-weight:600;">@req.DisplayName</div>
+                                    <div class="mono" style="font-size:11.5px; color:var(--text-secondary);">@req.Email</div>
+                                </td>
+                                <td style="padding:10px 12px; font-size:12px;">
+                                    <div>@(string.IsNullOrWhiteSpace(req.IdentityProvider) ? "—" : req.IdentityProvider)</div>
+                                    @if (!string.IsNullOrWhiteSpace(req.ExternalSubjectId))
+                                    {
+                                        <div class="mono" style="font-size:11px; color:var(--text-muted);" title="@req.ExternalSubjectId">
+                                            @(req.ExternalSubjectId.Length > 18 ? req.ExternalSubjectId[..18] + "…" : req.ExternalSubjectId)
+                                        </div>
+                                    }
+                                </td>
+                                <td style="padding:10px 12px; font-size:12.5px; color:var(--text-secondary); max-width:280px;">
+                                    @(string.IsNullOrWhiteSpace(req.AccessRequestNote) ? "—" : req.AccessRequestNote)
+                                </td>
+                                <td style="padding:10px 12px; font-size:12px; color:var(--text-secondary);">
+                                    @((req.AccessRequestedAtUtc ?? req.CreatedAtUtc).ToString("yyyy-MM-dd HH:mm"))
+                                </td>
+                                <td style="padding:10px 12px;">
+                                    <select class="input input-sm" style="width:100px;"
+                                            value="@selectedRole"
+                                            @onchange="e => SetSelectedGrantRole(req.Id, e)">
+                                        <option value="@UserRole.User">User</option>
+                                        <option value="@UserRole.Admin">Admin</option>
+                                    </select>
+                                </td>
+                                <td style="padding:10px 14px; text-align:right; white-space:nowrap;">
+                                    <button type="button" class="btn btn-xs btn-primary" style="margin-right:6px;" @onclick="() => ApproveRequestAsync(req)">
+                                        Grant
+                                    </button>
+                                    <button type="button" class="btn btn-xs btn-danger" @onclick="() => DenyRequestAsync(req)">
+                                        Deny
+                                    </button>
+                                </td>
+                            </tr>
+                        }
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+    else if (_activeTab == TabDeniedGrants)
+    {
+        @if (!_allowAccessRequests || _allowAny)
+        {
+            <div class="card" style="padding:14px 16px; margin-bottom:16px; font-size:13px; color:var(--text-secondary);">
+                Self-service access requests are currently disabled. Denied users remain blocked until you grant them access or delete their denied record.
+            </div>
+        }
+
+        <div class="card" style="padding:0; overflow-x:auto;">
+            <table style="width:100%; border-collapse:collapse; font-size:13px;">
+                <thead>
+                    <tr style="border-bottom:1px solid var(--border-subtle); text-align:left; color:var(--text-secondary); font-size:11.5px;">
+                        <th style="padding:10px 14px;">Requester</th>
+                        <th style="padding:10px 12px;">Provider / Subject</th>
+                        <th style="padding:10px 12px;">Request Note</th>
+                        <th style="padding:10px 12px;">Denied (UTC)</th>
+                        <th style="padding:10px 12px;">Grant Role</th>
+                        <th style="padding:10px 14px; text-align:right;">Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (_deniedRequests.Count == 0)
+                    {
+                        <tr>
+                            <td colspan="6" style="padding:24px; text-align:center; color:var(--text-secondary);">
+                                No denied access requests.
+                            </td>
+                        </tr>
+                    }
+                    else
+                    {
+                        @foreach (var req in _deniedRequests)
+                        {
+                            var selectedRole = GetSelectedGrantRole(req.Id);
+                            <tr style="border-bottom:1px solid var(--border-subtle);">
+                                <td style="padding:10px 14px;">
+                                    <div style="font-weight:600;">@req.DisplayName</div>
+                                    <div class="mono" style="font-size:11.5px; color:var(--text-secondary);">@req.Email</div>
+                                </td>
+                                <td style="padding:10px 12px; font-size:12px;">
+                                    <div>@(string.IsNullOrWhiteSpace(req.IdentityProvider) ? "—" : req.IdentityProvider)</div>
+                                    @if (!string.IsNullOrWhiteSpace(req.ExternalSubjectId))
+                                    {
+                                        <div class="mono" style="font-size:11px; color:var(--text-muted);" title="@req.ExternalSubjectId">
+                                            @(req.ExternalSubjectId.Length > 18 ? req.ExternalSubjectId[..18] + "…" : req.ExternalSubjectId)
+                                        </div>
+                                    }
+                                </td>
+                                <td style="padding:10px 12px; font-size:12.5px; color:var(--text-secondary); max-width:280px;">
+                                    @(string.IsNullOrWhiteSpace(req.AccessRequestNote) ? "—" : req.AccessRequestNote)
+                                </td>
+                                <td style="padding:10px 12px; font-size:12px; color:var(--text-secondary);">
+                                    <div>@((req.AccessReviewedAtUtc ?? req.UpdatedAtUtc).ToString("yyyy-MM-dd HH:mm"))</div>
+                                    @if (!string.IsNullOrWhiteSpace(req.AccessReviewedBy))
+                                    {
+                                        <div style="font-size:11px; color:var(--text-muted);">by @req.AccessReviewedBy</div>
+                                    }
+                                </td>
+                                <td style="padding:10px 12px;">
+                                    <select class="input input-sm" style="width:100px;"
+                                            value="@selectedRole"
+                                            @onchange="e => SetSelectedGrantRole(req.Id, e)">
+                                        <option value="@UserRole.User">User</option>
+                                        <option value="@UserRole.Admin">Admin</option>
+                                    </select>
+                                </td>
+                                <td style="padding:10px 14px; text-align:right; white-space:nowrap;">
+                                    <button type="button" class="btn btn-xs btn-primary" style="margin-right:6px;" @onclick="() => ApproveRequestAsync(req)">
+                                        Grant
+                                    </button>
+                                    <button type="button" class="btn btn-xs btn-danger" @onclick="() => DeleteRequestAsync(req)">
+                                        Delete
+                                    </button>
+                                </td>
+                            </tr>
+                        }
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
 </div>
 
 @code {
+    private const string TabUsers = "users";
+    private const string TabGrants = "grants";
+    private const string TabDeniedGrants = "denied";
+
     private List<AppUser> _users = [];
+    private List<AppUser> _pendingRequests = [];
+    private List<AppUser> _deniedRequests = [];
+    private readonly Dictionary<Guid, UserRole> _grantRoles = [];
+
     private AuthProviderKind _providerKind;
     private bool _allowAny;
+    private bool _allowAccessRequests;
     private Guid? _currentUserId;
+    private string? _currentUserEmail;
+    private string _activeTab = TabUsers;
 
     private string _newEmail = string.Empty;
     private string _newDisplayName = string.Empty;
@@ -160,11 +363,14 @@
     private string? _banner;
     private bool _isError;
 
+    private bool _showRequestTabs => (_allowAccessRequests && !_allowAny) || _pendingRequests.Count > 0 || _deniedRequests.Count > 0;
+
     protected override async Task OnInitializedAsync()
     {
         var opts = AuthOpts.Value;
         _providerKind = opts.GetProviderKind();
         _allowAny = opts.AllowAnyAuthenticatedUser;
+        _allowAccessRequests = opts.AllowAuthenticatedUserAccessRequest;
 
         var state = await AuthStateProvider.GetAuthenticationStateAsync();
         var rawId = state.User.FindFirst(AuthPolicies.UserIdClaimType)?.Value;
@@ -172,6 +378,7 @@
         {
             _currentUserId = parsedId;
         }
+        _currentUserEmail = state.User.FindFirst(AuthPolicies.EmailClaimType)?.Value;
 
         await ReloadAsync();
     }
@@ -179,11 +386,28 @@
     private async Task ReloadAsync()
     {
         _users = await Users.GetUsersAsync();
+        _pendingRequests = await Users.GetAccessRequestsAsync(UserAccessStatus.PendingApproval);
+        _deniedRequests = await Users.GetAccessRequestsAsync(UserAccessStatus.Denied);
+        if (!_showRequestTabs)
+        {
+            _activeTab = TabUsers;
+        }
+    }
+
+    private UserRole GetSelectedGrantRole(Guid userId) =>
+        _grantRoles.TryGetValue(userId, out var role) ? role : UserRole.User;
+
+    private void SetSelectedGrantRole(Guid userId, ChangeEventArgs e)
+    {
+        if (Enum.TryParse<UserRole>(e.Value?.ToString(), out var role))
+        {
+            _grantRoles[userId] = role;
+        }
     }
 
     private async Task AddUserAsync()
     {
-        var (success, _, error) = await Users.AddAllowedUserAsync(_newEmail, _newDisplayName, _newRole);
+        var (success, _, error) = await Users.AddAllowedUserAsync(_newEmail, _newDisplayName, _newRole, _currentUserEmail);
         if (!success)
         {
             _isError = true;
@@ -196,6 +420,31 @@
         _newEmail = string.Empty;
         _newDisplayName = string.Empty;
         _newRole = UserRole.User;
+        await ReloadAsync();
+    }
+
+    private async Task ApproveRequestAsync(AppUser req)
+    {
+        var role = GetSelectedGrantRole(req.Id);
+        var (success, error) = await Users.ApproveAccessRequestAsync(req.Id, role, _currentUserEmail);
+        _isError = !success;
+        _banner = success ? $"Granted access to '{req.Email}' ({role})." : error;
+        await ReloadAsync();
+    }
+
+    private async Task DenyRequestAsync(AppUser req)
+    {
+        var (success, error) = await Users.DenyAccessRequestAsync(req.Id, _currentUserEmail);
+        _isError = !success;
+        _banner = success ? $"Denied access request from '{req.Email}'." : error;
+        await ReloadAsync();
+    }
+
+    private async Task DeleteRequestAsync(AppUser req)
+    {
+        var (success, error) = await Users.DeleteUserAsync(req.Id);
+        _isError = !success;
+        _banner = success ? $"Deleted denied record for '{req.Email}'. They may request access again." : error;
         await ReloadAsync();
     }
 

@@ -10,7 +10,17 @@ public enum UserRole
 }
 
 /// <summary>
-/// Registered application user used for allowlist, role enforcement, and identity binding.
+/// Approval lifecycle state for a user record in the <c>Users</c> table.
+/// </summary>
+public enum UserAccessStatus
+{
+    Active = 0,
+    PendingApproval = 1,
+    Denied = 2
+}
+
+/// <summary>
+/// Registered application user used for allowlist, role enforcement, access requests, and identity binding.
 /// </summary>
 public sealed class AppUser
 {
@@ -22,6 +32,11 @@ public sealed class AppUser
     public string IdentityProvider { get; set; } = string.Empty;
     public UserRole Role { get; set; } = UserRole.User;
     public bool IsEnabled { get; set; } = true;
+    public UserAccessStatus AccessStatus { get; set; } = UserAccessStatus.Active;
+    public string? AccessRequestNote { get; set; }
+    public DateTime? AccessRequestedAtUtc { get; set; }
+    public DateTime? AccessReviewedAtUtc { get; set; }
+    public string? AccessReviewedBy { get; set; }
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
     public DateTime? LastLoginAtUtc { get; set; }

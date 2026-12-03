@@ -23,7 +23,10 @@
                             <SetupAdminPage />
                         </LayoutView>
                     }
-                    else if ((accessStatus == nameof(UserAccessOutcome.NotAllowed) || accessStatus == nameof(UserAccessOutcome.Disabled)) &&
+                    else if ((accessStatus == nameof(UserAccessOutcome.NotAllowed) ||
+                              accessStatus == nameof(UserAccessOutcome.Disabled) ||
+                              accessStatus == nameof(UserAccessOutcome.PendingApproval) ||
+                              accessStatus == nameof(UserAccessOutcome.Denied)) &&
                              routeData.PageType != typeof(AccessDeniedPage))
                     {
                         <LayoutView Layout="typeof(Layout.MainLayout)">

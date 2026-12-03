@@ -214,6 +214,165 @@ public class AuthAndUserServiceTests
         Assert.Equal(UserAccessOutcome.Disabled, resDisabled.Outcome);
     }
 
+    [Fact]
+    public async Task UserService_AccessRequests_Grant_Deny_Reapply_AndSilentConversion_Work()
+    {
+        Assert.False(new AuthOptions().AllowAuthenticatedUserAccessRequest);
+
+        await using var conn = new SqliteConnection("Data Source=:memory:");
+        await conn.OpenAsync();
+        var factory = new TestDbContextFactory(conn);
+        await DatabaseInitializer.InitializeAsync(factory, autoMigrate: true, seedDemoData: false);
+
+        var userService = new UserService(factory);
+        await userService.SeedInitialAdminsAsync("admin@example.com");
+
+        var bob = new ExternalIdentityInfo("sub-bob", "bob@example.com", "Bob", "EntraId");
+        var carol = new ExternalIdentityInfo("sub-carol", "carol@example.com", "Carol", "EntraId");
+        var dave = new ExternalIdentityInfo("sub-dave", "dave@example.com", "Dave", "EntraId");
+        var eve = new ExternalIdentityInfo("sub-eve", "eve@example.com", "Eve", "Oidc");
+
+        // Flag false or open-tenant mode blocks new requests
+        var (blockedFlag, _, blockedFlagErr) = await userService.SubmitAccessRequestAsync(
+            bob, "Need access", allowRequests: false, allowAnyAuthenticatedUser: false);
+        Assert.False(blockedFlag);
+        Assert.Contains("disabled", blockedFlagErr, StringComparison.OrdinalIgnoreCase);
+
+        var (blockedOpen, _, _) = await userService.SubmitAccessRequestAsync(
+            bob, "Need access", allowRequests: true, allowAnyAuthenticatedUser: true);
+        Assert.False(blockedOpen);
+
+        // Submit pending requests for Bob & Carol
+        var (bobSubOk, bobPending, bobErr) = await userService.SubmitAccessRequestAsync(
+            bob, "  Need access for CRM mapping  ", allowRequests: true, allowAnyAuthenticatedUser: false);
+        Assert.True(bobSubOk, bobErr);
+        Assert.Equal(UserAccessStatus.PendingApproval, bobPending!.AccessStatus);
+        Assert.Equal("Need access for CRM mapping", bobPending.AccessRequestNote);
+
+        // Idempotent re-submit while pending
+        var (bobResubOk, bobPendingAgain, _) = await userService.SubmitAccessRequestAsync(
+            bob, "Duplicate", allowRequests: true, allowAnyAuthenticatedUser: false);
+        Assert.True(bobResubOk);
+        Assert.Equal(bobPending.Id, bobPendingAgain!.Id);
+
+        var (carolSubOk, carolPending, _) = await userService.SubmitAccessRequestAsync(
+            carol, null, allowRequests: true, allowAnyAuthenticatedUser: false);
+        Assert.True(carolSubOk);
+
+        // Pending users resolve to PendingApproval, excluded from GetUsersAsync(), included in Grants
+        var bobRes = await userService.ResolveAccessAsync(bob, allowAnyAuthenticatedUser: false);
+        Assert.Equal(UserAccessOutcome.PendingApproval, bobRes.Outcome);
+
+        var activeUsers = await userService.GetUsersAsync();
+        Assert.Single(activeUsers); // only admin@example.com
+        var pendingList = await userService.GetAccessRequestsAsync(UserAccessStatus.PendingApproval);
+        Assert.Equal(2, pendingList.Count);
+        var (pendingCount, deniedCount) = await userService.GetAccessRequestCountsAsync();
+        Assert.Equal(2, pendingCount);
+        Assert.Equal(0, deniedCount);
+
+        // Approve Carol as Admin -> becomes Active and Allowed
+        var (approveCarolOk, approveCarolErr) = await userService.ApproveAccessRequestAsync(
+            carolPending!.Id, UserRole.Admin, "admin@example.com");
+        Assert.True(approveCarolOk, approveCarolErr);
+        var carolRes = await userService.ResolveAccessAsync(carol, allowAnyAuthenticatedUser: false);
+        Assert.Equal(UserAccessOutcome.Allowed, carolRes.Outcome);
+        Assert.Equal(UserRole.Admin, carolRes.User!.Role);
+
+        // Deny Bob -> visible only in Denied Grants, resolves to Denied, cannot re-apply
+        var (denyBobOk, denyBobErr) = await userService.DenyAccessRequestAsync(bobPending.Id, "admin@example.com");
+        Assert.True(denyBobOk, denyBobErr);
+
+        Assert.DoesNotContain(await userService.GetUsersAsync(), u => u.Id == bobPending.Id);
+        Assert.Empty(await userService.GetAccessRequestsAsync(UserAccessStatus.PendingApproval));
+        Assert.Single(await userService.GetAccessRequestsAsync(UserAccessStatus.Denied));
+
+        var bobDeniedRes = await userService.ResolveAccessAsync(bob, allowAnyAuthenticatedUser: false);
+        Assert.Equal(UserAccessOutcome.Denied, bobDeniedRes.Outcome);
+
+        var (bobReapplyOk, _, bobReapplyErr) = await userService.SubmitAccessRequestAsync(
+            bob, "Retry", allowRequests: true, allowAnyAuthenticatedUser: false);
+        Assert.False(bobReapplyOk);
+        Assert.Contains("denied", bobReapplyErr, StringComparison.OrdinalIgnoreCase);
+
+        // Denied user stays Denied even if AllowAnyAuthenticatedUser flips to true
+        var bobDeniedOpen = await userService.ResolveAccessAsync(bob, allowAnyAuthenticatedUser: true);
+        Assert.Equal(UserAccessOutcome.Denied, bobDeniedOpen.Outcome);
+
+        // Admin manually adds previously Denied Bob -> silently converted to Active user
+        var (silentAddBobOk, convertedBob, silentAddBobErr) = await userService.AddAllowedUserAsync(
+            "BOB@example.com", "Bob Converted", UserRole.User, "admin@example.com");
+        Assert.True(silentAddBobOk, silentAddBobErr);
+        Assert.Equal(bobPending.Id, convertedBob!.Id);
+        Assert.Equal(UserAccessStatus.Active, convertedBob.AccessStatus);
+        Assert.True(convertedBob.IsEnabled);
+        Assert.Equal("Bob Converted", convertedBob.DisplayName);
+        Assert.Empty(await userService.GetAccessRequestsAsync(UserAccessStatus.Denied));
+        var bobAfterConvert = await userService.ResolveAccessAsync(bob, allowAnyAuthenticatedUser: false);
+        Assert.Equal(UserAccessOutcome.Allowed, bobAfterConvert.Outcome);
+
+        // Submit Dave & Eve, deny Dave, then disable flag -> new users blocked, existing pending/denied preserved
+        var (daveSubOk, davePending, _) = await userService.SubmitAccessRequestAsync(
+            dave, "Dave note", allowRequests: true, allowAnyAuthenticatedUser: false);
+        Assert.True(daveSubOk);
+        await userService.DenyAccessRequestAsync(davePending!.Id, "admin@example.com");
+
+        var (eveSubOk, evePending, _) = await userService.SubmitAccessRequestAsync(
+            eve, "Eve note", allowRequests: true, allowAnyAuthenticatedUser: false);
+        Assert.True(eveSubOk);
+
+        // Switching flag back to false blocks new requests while existing pending/denied records remain
+        var (frankBlocked, _, _) = await userService.SubmitAccessRequestAsync(
+            new ExternalIdentityInfo("sub-frank", "frank@example.com", "Frank", "Oidc"),
+            "After disable",
+            allowRequests: false,
+            allowAnyAuthenticatedUser: false);
+        Assert.False(frankBlocked);
+        Assert.Equal((1, 1), await userService.GetAccessRequestCountsAsync());
+
+        // Deleting denied Dave allows Dave to request again
+        var (delDaveOk, _) = await userService.DeleteUserAsync(davePending.Id);
+        Assert.True(delDaveOk);
+        var (daveReapplyOk, davePending2, _) = await userService.SubmitAccessRequestAsync(
+            dave, "Second try", allowRequests: true, allowAnyAuthenticatedUser: false);
+        Assert.True(daveReapplyOk);
+        Assert.NotEqual(davePending.Id, davePending2!.Id);
+
+        // Admin manually adding Pending user (Dave) silently converts to Active
+        var (addPendingOk, convertedDave, _) = await userService.AddAllowedUserAsync(
+            "dave@example.com", string.Empty, UserRole.User, "admin@example.com");
+        Assert.True(addPendingOk);
+        Assert.Equal(UserAccessStatus.Active, convertedDave!.AccessStatus);
+
+        // AllowAnyAuthenticatedUser == true auto-promotes remaining PendingApproval user (Eve)
+        var eveAuto = await userService.ResolveAccessAsync(eve, allowAnyAuthenticatedUser: true);
+        Assert.Equal(UserAccessOutcome.Allowed, eveAuto.Outcome);
+        Assert.Equal(UserAccessStatus.Active, eveAuto.User!.AccessStatus);
+    }
+
+    [Fact]
+    public async Task UserService_SeedInitialAdmins_PromotesPreviouslyDeniedOrPendingUser()
+    {
+        await using var conn = new SqliteConnection("Data Source=:memory:");
+        await conn.OpenAsync();
+        var factory = new TestDbContextFactory(conn);
+        await DatabaseInitializer.InitializeAsync(factory, autoMigrate: true, seedDemoData: false);
+
+        var userService = new UserService(factory);
+        await userService.SeedInitialAdminsAsync("bootstrap@example.com");
+
+        var target = new ExternalIdentityInfo("sub-target", "futureadmin@example.com", "Future Admin", "EntraId");
+        var (_, pending, _) = await userService.SubmitAccessRequestAsync(
+            target, "Please promote", allowRequests: true, allowAnyAuthenticatedUser: false);
+        await userService.DenyAccessRequestAsync(pending!.Id, "bootstrap@example.com");
+
+        await userService.SeedInitialAdminsAsync("futureadmin@example.com");
+        var resolved = await userService.ResolveAccessAsync(target, allowAnyAuthenticatedUser: false);
+        Assert.Equal(UserAccessOutcome.Allowed, resolved.Outcome);
+        Assert.Equal(UserRole.Admin, resolved.User!.Role);
+        Assert.Equal(UserAccessStatus.Active, resolved.User.AccessStatus);
+    }
+
     private sealed class TestDbContextFactory(SqliteConnection connection) : IDbContextFactory<MapDocDbContext>
     {
         public MapDocDbContext CreateDbContext()

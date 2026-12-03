@@ -130,6 +130,7 @@ Authentication is optional and defaults to `None` (open access) unless `Auth__Pr
 
 User authorization is backed by the `Users` table (`Admin` / `User` roles and `IsEnabled`):
 - **Allowlist mode** (`Auth__AllowAnyAuthenticatedUser=false`, default): only registered users can access MapDoc; Admins manage users on `/users`.
+- **Self-service access requests** (`Auth__AllowAuthenticatedUserAccessRequest=false`, default): when set to `true` in allowlist mode, authenticated non-users can request access (with an optional note), and Admins can **Grant** or **Deny** requests in `/users` (**Grants** / **Denied Grants** tabs). Denied users cannot re-apply unless an Admin deletes their denied record or manually adds/grants them.
 - **Open-tenant mode** (`Auth__AllowAnyAuthenticatedUser=true`): any authenticated user is auto-provisioned as `User` on first login (and Admins can still disable accounts).
 - **First Admin setup**: set `Auth__InitialAdminEmail` (comma-separated emails) to seed initial Admins at startup, or leave it blank so the very first authenticated user can claim Admin on the one-time `/setup` screen.
 
