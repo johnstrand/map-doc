@@ -417,7 +417,9 @@ internal static partial class CodeImportHelpers
         if (localTypes.TryGetValue(clean, out var exactLocal) ||
             localTypes.TryGetValue(simple, out exactLocal))
         {
-            return TypeDescriptor.ObjectOf(exactLocal.Id);
+            return exactLocal.IsEnum
+                ? TypeDescriptor.EnumOf(exactLocal.Id)
+                : TypeDescriptor.ObjectOf(exactLocal.Id);
         }
 
         if (localEnums.TryGetValue(clean, out var enumMembers) ||
@@ -443,7 +445,9 @@ internal static partial class CodeImportHelpers
 
             if (match is not null)
             {
-                return TypeDescriptor.ObjectOf(match.Id);
+                return match.IsEnum
+                    ? TypeDescriptor.EnumOf(match.Id)
+                    : TypeDescriptor.ObjectOf(match.Id);
             }
         }
 

@@ -1,7 +1,7 @@
 <div style="display:flex; flex-direction:column; gap:6px;">
     <select class="input input-sm" style="max-width:210px;" value="@GetModeValue()" @onchange="OnModeChanged">
         <option value="Any">Any type (wildcard)</option>
-        <option value="AnyScalar">Any scalar (string | bool | number)</option>
+        <option value="AnyScalar">Any scalar (string | bool | number | enum)</option>
         <option value="AnyArray">Any array (array&lt;any&gt;)</option>
         <option value="AnyObject">Any object (object&lt;any&gt;)</option>
         <option value="Specific">Specific type...</option>

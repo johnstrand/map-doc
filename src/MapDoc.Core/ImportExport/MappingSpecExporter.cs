@@ -108,6 +108,12 @@ public static class MappingSpecExporter
             AppendTypeSchemaMarkdown(sb, "Target Schema", targetType, typeNames);
         }
 
+        var referencedEnums = CollectReferencedEnums(sourceType, targetType, typeCatalog);
+        if (referencedEnums.Count > 0)
+        {
+            AppendEnumCatalogMarkdown(sb, referencedEnums);
+        }
+
         return sb.ToString();
     }
 
@@ -195,6 +201,12 @@ public static class MappingSpecExporter
             sb.AppendLine("</tbody></table>");
         }
 
+        var referencedEnums = CollectReferencedEnums(sourceType, targetType, typeCatalog);
+        if (referencedEnums.Count > 0)
+        {
+            AppendEnumCatalogHtml(sb, referencedEnums);
+        }
+
         sb.AppendLine("</body></html>");
         return sb.ToString();
     }
@@ -213,9 +225,17 @@ public static class MappingSpecExporter
             {
                 writer.WriteString("description", type.Description);
             }
-            writer.WriteString("type", "object");
 
-            WritePropertiesAndRequired(writer, type, typeCatalog, [type.Id], depth: 0);
+            if (type.IsEnum)
+            {
+                WriteEnumSchemaProperties(writer, type, isNullable: false);
+            }
+            else
+            {
+                writer.WriteString("type", "object");
+                WritePropertiesAndRequired(writer, type, typeCatalog, [type.Id], depth: 0);
+            }
+
             writer.WriteEndObject();
         }
 
@@ -351,9 +371,71 @@ public static class MappingSpecExporter
                     WriteType("object");
                 }
                 break;
+
+            case BaseTypeKind.Enum:
+                if (desc.EnumTypeId is Guid enumId && typeCatalog.TryGetValue(enumId, out var enumType) && enumType.IsEnum)
+                {
+                    WriteEnumSchemaProperties(writer, enumType, isNullable);
+                }
+                else
+                {
+                    WriteType("integer");
+                }
+                break;
         }
 
         writer.WriteEndObject();
+    }
+
+    private static void WriteEnumSchemaProperties(Utf8JsonWriter writer, TypeDefinition enumType, bool isNullable)
+    {
+        if (isNullable)
+        {
+            writer.WritePropertyName("type");
+            writer.WriteStartArray();
+            writer.WriteStringValue("integer");
+            writer.WriteStringValue("null");
+            writer.WriteEndArray();
+        }
+        else
+        {
+            writer.WriteString("type", "integer");
+        }
+
+        if (enumType.IsFlagsEnum)
+        {
+            writer.WriteBoolean("x-flags", true);
+        }
+
+        if (enumType.EnumMembers.Count > 0)
+        {
+            writer.WritePropertyName("enum");
+            writer.WriteStartArray();
+            foreach (var m in enumType.EnumMembers)
+            {
+                writer.WriteNumberValue(m.Value);
+            }
+            writer.WriteEndArray();
+
+            writer.WritePropertyName("x-enumNames");
+            writer.WriteStartArray();
+            foreach (var m in enumType.EnumMembers)
+            {
+                writer.WriteStringValue(m.Name);
+            }
+            writer.WriteEndArray();
+
+            if (enumType.EnumMembers.Any(m => !string.IsNullOrWhiteSpace(m.Description)))
+            {
+                writer.WritePropertyName("x-enumDescriptions");
+                writer.WriteStartArray();
+                foreach (var m in enumType.EnumMembers)
+                {
+                    writer.WriteStringValue(m.Description ?? string.Empty);
+                }
+                writer.WriteEndArray();
+            }
+        }
     }
 
     private sealed record SpecRow(
@@ -510,6 +592,12 @@ public static class MappingSpecExporter
             sb.AppendLine();
         }
 
+        if (type.IsEnum)
+        {
+            AppendEnumTableMarkdown(sb, type);
+            return;
+        }
+
         sb.AppendLine("| Property | Type | Nullable | Optional | Description |");
         sb.AppendLine("| :--- | :--- | :---: | :---: | :--- |");
         foreach (var p in type.Properties.OrderBy(p => p.SortOrder))
@@ -517,6 +605,104 @@ public static class MappingSpecExporter
             sb.AppendLine($"| `{EscapeMd(p.Name)}` | `{EscapeMd(p.Type.FormatDisplay(typeNames))}` | {(p.IsNullable ? "Yes" : "No")} | {(p.IsOptional ? "Yes" : "No")} | {EscapeMd(string.IsNullOrWhiteSpace(p.Description) ? "—" : p.Description)} |");
         }
         sb.AppendLine();
+    }
+
+    private static List<TypeDefinition> CollectReferencedEnums(
+        TypeDefinition? sourceType,
+        TypeDefinition? targetType,
+        IReadOnlyDictionary<Guid, TypeDefinition> typeCatalog)
+    {
+        var enums = new Dictionary<Guid, TypeDefinition>();
+        var visitedTypes = new HashSet<Guid>();
+
+        void ScanDescriptor(TypeDescriptor? desc)
+        {
+            if (desc is null) return;
+            if (desc.BaseKind == BaseTypeKind.Enum &&
+                desc.EnumTypeId is Guid eid &&
+                typeCatalog.TryGetValue(eid, out var enumType) &&
+                enumType.IsEnum)
+            {
+                enums.TryAdd(eid, enumType);
+            }
+            else if (desc.BaseKind == BaseTypeKind.Object &&
+                     desc.ObjectTypeId is Guid oid &&
+                     typeCatalog.TryGetValue(oid, out var objType))
+            {
+                ScanType(objType);
+            }
+            else if (desc.BaseKind == BaseTypeKind.Array)
+            {
+                ScanDescriptor(desc.ElementType);
+            }
+        }
+
+        void ScanType(TypeDefinition? t)
+        {
+            if (t is null || !visitedTypes.Add(t.Id)) return;
+            if (t.IsEnum)
+            {
+                enums.TryAdd(t.Id, t);
+                return;
+            }
+            foreach (var p in t.Properties)
+            {
+                ScanDescriptor(p.Type);
+            }
+        }
+
+        ScanType(sourceType);
+        ScanType(targetType);
+        return enums.Values.OrderBy(e => e.QualifiedName, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static void AppendEnumCatalogMarkdown(StringBuilder sb, IReadOnlyList<TypeDefinition> enums)
+    {
+        sb.AppendLine("## Enum Definitions");
+        sb.AppendLine();
+        foreach (var e in enums)
+        {
+            var flagsLabel = e.IsFlagsEnum ? " `[Flags]`" : string.Empty;
+            sb.AppendLine($"### `{e.QualifiedName}`{flagsLabel}");
+            sb.AppendLine();
+            if (!string.IsNullOrWhiteSpace(e.Description))
+            {
+                sb.AppendLine(e.Description);
+                sb.AppendLine();
+            }
+            AppendEnumTableMarkdown(sb, e);
+        }
+    }
+
+    private static void AppendEnumTableMarkdown(StringBuilder sb, TypeDefinition enumType)
+    {
+        sb.AppendLine("| Name | Value | Description |");
+        sb.AppendLine("| :--- | ---: | :--- |");
+        foreach (var m in enumType.EnumMembers)
+        {
+            sb.AppendLine($"| `{EscapeMd(m.Name)}` | `{m.Value}` | {EscapeMd(string.IsNullOrWhiteSpace(m.Description) ? "—" : m.Description)} |");
+        }
+        sb.AppendLine();
+    }
+
+    private static void AppendEnumCatalogHtml(StringBuilder sb, IReadOnlyList<TypeDefinition> enums)
+    {
+        sb.AppendLine("<h2>Enum Definitions</h2>");
+        foreach (var e in enums)
+        {
+            var flagsBadge = e.IsFlagsEnum ? " <span class=\"badge b-ok\">Flags</span>" : string.Empty;
+            sb.AppendLine($"<h3><code>{H(e.QualifiedName)}</code>{flagsBadge}</h3>");
+            if (!string.IsNullOrWhiteSpace(e.Description))
+            {
+                sb.AppendLine($"<p>{H(e.Description)}</p>");
+            }
+            sb.AppendLine("<table><thead><tr><th>Name</th><th>Value</th><th>Description</th></tr></thead><tbody>");
+            foreach (var m in e.EnumMembers)
+            {
+                sb.AppendLine($"<tr><td><code>{H(m.Name)}</code></td><td><code>{m.Value}</code></td><td>{H(string.IsNullOrWhiteSpace(m.Description) ? "—" : m.Description)}</td></tr>");
+            }
+            sb.AppendLine("</tbody></table>");
+        }
     }
 
     private static string EscapeMd(string s) =>

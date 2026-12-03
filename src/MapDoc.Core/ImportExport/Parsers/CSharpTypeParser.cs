@@ -18,7 +18,7 @@ internal sealed partial class CSharpTypeParser : ICodeTypeParser
     [GeneratedRegex(@"(?m)^\s*namespace\s+([A-Za-z_][\w.]*)\s*(?:;|\{)")]
     private static partial Regex NamespaceRegex();
 
-    [GeneratedRegex(@"(?m)\b(?:public|internal|private|protected|file)?\s*enum\s+([A-Za-z_]\w*)\s*(?::\s*[A-Za-z_]\w*)?\s*\{")]
+    [GeneratedRegex(@"(?m)\b(?:(?:public|internal|private|protected|file|new)\s+)*enum\s+([A-Za-z_]\w*)(?:\s*:\s*([A-Za-z_][\w.]*))?\s*\{")]
     private static partial Regex EnumDeclRegex();
 
     [GeneratedRegex(@"(?:(?:public|internal|private|protected|file|static|sealed|abstract|partial|readonly|new)\s+)*\b(record\s+class|record\s+struct|record|class|struct|interface)\s+([A-Za-z_]\w*)(?:<[^>]+>)?\s*(?:\(([^)]*)\))?(?:\s*:\s*([^{;]+?))?(?:\s*where\b[^{;]+?)?\s*(\{|;)")]
@@ -52,15 +52,15 @@ internal sealed partial class CSharpTypeParser : ICodeTypeParser
         var effectiveNs = CodeImportHelpers.ResolveNamespace(options.TargetNamespace, derivedNs);
 
         var localEnums = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        CollectEnums(code, localEnums);
-
+        var enumTypes = new List<TypeDefinition>();
         var parsedTypes = new List<ParsedCSharpType>();
         var localTypesByName = new Dictionary<string, TypeDefinition>(StringComparer.OrdinalIgnoreCase);
 
+        CollectEnums(code, effectiveNs, enumTypes, localTypesByName, localEnums);
         CollectTypesInBlock(code, effectiveNs, parsedTypes, localTypesByName);
 
         // Bare property snippet fallback (only if no enum-only declarations were found)
-        if (parsedTypes.Count == 0 && localEnums.Count == 0 && !string.IsNullOrWhiteSpace(code))
+        if (parsedTypes.Count == 0 && enumTypes.Count == 0 && !string.IsNullOrWhiteSpace(code))
         {
             var fallbackName = JsonTypeImporter.ToPascalIdentifier(options.FallbackRootTypeName);
             var fallbackDef = new TypeDefinition
@@ -78,15 +78,13 @@ internal sealed partial class CSharpTypeParser : ICodeTypeParser
             localTypesByName[fallbackDef.Name] = fallbackDef;
         }
 
-        if (parsedTypes.Count == 0 || (parsedTypes.Count == 1 && parsedTypes[0].TypeDef.Properties.Count == 0 && string.IsNullOrWhiteSpace(parsedTypes[0].RawBody) && string.IsNullOrWhiteSpace(parsedTypes[0].RawParams)))
+        if (parsedTypes.Count == 0 && enumTypes.Count == 0)
         {
             return new CodeImportResult
             {
                 Success = false,
                 DetectedLanguage = CodeImportLanguage.CSharp,
-                ErrorMessage = localEnums.Count > 0
-                    ? "Only enum declarations were found. Include at least one class, record, struct, or interface to derive a Type."
-                    : "No C# classes, records, interfaces, or properties were found."
+                ErrorMessage = "No C# classes, records, interfaces, enums, or properties were found."
             };
         }
 
@@ -112,7 +110,7 @@ internal sealed partial class CSharpTypeParser : ICodeTypeParser
         }
 
         // Remove bare fallback if it produced zero properties
-        if (parsedTypes.Count == 1 && parsedTypes[0].TypeDef.Properties.Count == 0 && !TypeDeclRegex().IsMatch(code))
+        if (parsedTypes.Count == 1 && enumTypes.Count == 0 && parsedTypes[0].TypeDef.Properties.Count == 0 && !TypeDeclRegex().IsMatch(code))
         {
             return new CodeImportResult
             {
@@ -122,7 +120,7 @@ internal sealed partial class CSharpTypeParser : ICodeTypeParser
             };
         }
 
-        var orderedTypes = parsedTypes.Select(p => p.TypeDef).ToList();
+        var orderedTypes = parsedTypes.Select(p => p.TypeDef).Concat(enumTypes).ToList();
         CodeImportHelpers.ApplyInheritance(orderedTypes, localTypesByName, baseMap, options.ExistingCatalogTypes);
 
         return new CodeImportResult
@@ -135,25 +133,384 @@ internal sealed partial class CSharpTypeParser : ICodeTypeParser
         };
     }
 
-    private static void CollectEnums(string text, Dictionary<string, List<string>> enums)
+    private static void CollectEnums(
+        string text,
+        string ns,
+        List<TypeDefinition> enumTypes,
+        Dictionary<string, TypeDefinition> localTypesByName,
+        Dictionary<string, List<string>> legacyEnumNames)
     {
         foreach (Match m in EnumDeclRegex().Matches(text))
         {
+            int lineStart = m.Index > 0 ? text.LastIndexOf('\n', m.Index - 1) + 1 : 0;
+            var linePrefix = text[lineStart..m.Index].TrimStart();
+            if (linePrefix.StartsWith("//", StringComparison.Ordinal) || linePrefix.StartsWith('*'))
+            {
+                continue;
+            }
+
             var enumName = m.Groups[1].Value;
             int openBrace = text.IndexOf('{', m.Index);
             int closeBrace = CodeImportHelpers.FindMatchingDelimiter(text, openBrace, '{', '}');
             if (closeBrace < 0) continue;
 
-            var body = CodeImportHelpers.StripComments(text[(openBrace + 1)..closeBrace]);
-            var members = CodeImportHelpers.SplitTopLevel(body, ',')
-                .Select(s => s.Trim())
-                .Where(s => !string.IsNullOrWhiteSpace(s))
-                .Select(s => s.Split('=')[0].Trim())
-                .Select(s => Regex.Replace(s, @"\[[^\]]*\]", string.Empty).Trim())
-                .Where(s => !string.IsNullOrWhiteSpace(s))
-                .ToList();
+            bool isFlags = HasFlagsAttributeBefore(text, m.Index);
+            var docComment = CodeImportHelpers.ExtractLeadingComment(text, m.Index);
+            var rawBody = text[(openBrace + 1)..closeBrace];
 
-            enums[enumName] = members;
+            var members = ParseEnumMembers(rawBody);
+            var uniqueName = CodeImportHelpers.EnsureUniqueName(enumName, localTypesByName.Values.ToList());
+
+            var enumType = new TypeDefinition
+            {
+                Id = Guid.NewGuid(),
+                Kind = TypeDefinitionKind.Enum,
+                IsFlagsEnum = isFlags,
+                Name = uniqueName,
+                Namespace = ns,
+                Description = docComment,
+                EnumMembers = members
+            };
+
+            enumTypes.Add(enumType);
+            localTypesByName.TryAdd(enumName, enumType);
+            localTypesByName.TryAdd(uniqueName, enumType);
+            legacyEnumNames[enumName] = members.Select(x => x.Name).ToList();
+        }
+    }
+
+    private static bool HasFlagsAttributeBefore(string text, int declIndex)
+    {
+        var lines = text[..Math.Clamp(declIndex, 0, text.Length)].Split('\n');
+        var attrText = new System.Text.StringBuilder();
+
+        // Check trailing text on the declaration's own line first (e.g., "[Flags] public enum Foo")
+        if (lines.Length > 0)
+        {
+            attrText.AppendLine(lines[^1]);
+        }
+
+        for (int i = lines.Length - 2; i >= 0; i--)
+        {
+            var trimmed = lines[i].Trim();
+            if (string.IsNullOrEmpty(trimmed) ||
+                trimmed.StartsWith("//", StringComparison.Ordinal) ||
+                trimmed.StartsWith("/*", StringComparison.Ordinal) ||
+                trimmed.StartsWith("*", StringComparison.Ordinal) ||
+                trimmed.EndsWith("*/", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (trimmed.StartsWith('[') && trimmed.EndsWith(']'))
+            {
+                attrText.AppendLine(trimmed);
+                continue;
+            }
+
+            break;
+        }
+
+        return Regex.IsMatch(attrText.ToString(), @"\[\s*(?:System\.)?Flags(?:Attribute)?(?:\s*\(\s*\))?\s*\]", RegexOptions.IgnoreCase);
+    }
+
+    private static List<EnumMemberDefinition> ParseEnumMembers(string rawBody)
+    {
+        var members = new List<EnumMemberDefinition>();
+        var resolved = new Dictionary<string, long>(StringComparer.Ordinal);
+        long nextValue = 0;
+
+        foreach (var rawSegment in CodeImportHelpers.SplitTopLevel(rawBody, ',', ignoreAngleBrackets: true))
+        {
+            int declIndex = FindFirstNonCommentIndex(rawSegment);
+            var docComment = CodeImportHelpers.ExtractLeadingComment(rawSegment, declIndex);
+            var cleanSegment = CodeImportHelpers.StripComments(rawSegment).Trim();
+            if (string.IsNullOrWhiteSpace(cleanSegment)) continue;
+
+            var (attrBlock, remainder) = ExtractLeadingAttributes(cleanSegment);
+            var decl = remainder.Trim();
+            if (string.IsNullOrWhiteSpace(decl)) continue;
+
+            string memberName;
+            long value;
+            if (TrySplitTopLevelEquals(decl, out var lhs, out var rhs))
+            {
+                memberName = lhs.Trim().TrimStart('@');
+                if (TryEvaluateEnumExpr(rhs.Trim(), resolved, out var parsedVal))
+                {
+                    value = parsedVal;
+                }
+                else
+                {
+                    value = nextValue;
+                }
+            }
+            else
+            {
+                memberName = decl.Trim().TrimStart('@');
+                value = nextValue;
+            }
+
+            if (string.IsNullOrWhiteSpace(memberName) || !Regex.IsMatch(memberName, @"^[A-Za-z_]\w*$"))
+            {
+                continue;
+            }
+
+            var descAttr = DescriptionAttrRegex().Match(attrBlock);
+            var description = !string.IsNullOrWhiteSpace(docComment)
+                ? docComment
+                : (descAttr.Success ? descAttr.Groups[1].Value : string.Empty);
+
+            members.Add(new EnumMemberDefinition
+            {
+                Name = memberName,
+                Value = value,
+                Description = description
+            });
+
+            resolved[memberName] = value;
+            nextValue = unchecked(value + 1);
+        }
+
+        return members;
+    }
+
+    private static int FindFirstNonCommentIndex(string text)
+    {
+        int i = 0;
+        while (i < text.Length)
+        {
+            while (i < text.Length && char.IsWhiteSpace(text[i])) i++;
+            if (i + 1 < text.Length && text[i] == '/' && text[i + 1] == '/')
+            {
+                int nl = text.IndexOf('\n', i + 2);
+                i = nl < 0 ? text.Length : nl + 1;
+                continue;
+            }
+            if (i + 1 < text.Length && text[i] == '/' && text[i + 1] == '*')
+            {
+                int end = text.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                i = end < 0 ? text.Length : end + 2;
+                continue;
+            }
+            break;
+        }
+        return i;
+    }
+
+    private static bool TryEvaluateEnumExpr(string expr, IReadOnlyDictionary<string, long> symbols, out long result)
+    {
+        var parser = new EnumExprParser(expr, symbols);
+        if (parser.TryParse(out result) && parser.AtEnd)
+        {
+            return true;
+        }
+        result = 0;
+        return false;
+    }
+
+    private ref struct EnumExprParser(string input, IReadOnlyDictionary<string, long> symbols)
+    {
+        private readonly string _input = input;
+        private readonly IReadOnlyDictionary<string, long> _symbols = symbols;
+        private int _pos = 0;
+
+        public bool AtEnd
+        {
+            get
+            {
+                SkipWs();
+                return _pos >= _input.Length;
+            }
+        }
+
+        public bool TryParse(out long value) => TryParseOr(out value);
+
+        private bool TryParseOr(out long value)
+        {
+            if (!TryParseXor(out value)) return false;
+            while (Match('|'))
+            {
+                if (!TryParseXor(out var rhs)) return false;
+                value |= rhs;
+            }
+            return true;
+        }
+
+        private bool TryParseXor(out long value)
+        {
+            if (!TryParseAnd(out value)) return false;
+            while (Match('^'))
+            {
+                if (!TryParseAnd(out var rhs)) return false;
+                value ^= rhs;
+            }
+            return true;
+        }
+
+        private bool TryParseAnd(out long value)
+        {
+            if (!TryParseShift(out value)) return false;
+            while (Match('&'))
+            {
+                if (!TryParseShift(out var rhs)) return false;
+                value &= rhs;
+            }
+            return true;
+        }
+
+        private bool TryParseShift(out long value)
+        {
+            if (!TryParseAdditive(out value)) return false;
+            while (true)
+            {
+                if (Match("<<"))
+                {
+                    if (!TryParseAdditive(out var rhs)) return false;
+                    value <<= (int)rhs;
+                }
+                else if (Match(">>"))
+                {
+                    if (!TryParseAdditive(out var rhs)) return false;
+                    value >>= (int)rhs;
+                }
+                else
+                {
+                    break;
+                }
+            }
+            return true;
+        }
+
+        private bool TryParseAdditive(out long value)
+        {
+            if (!TryParseUnary(out value)) return false;
+            while (true)
+            {
+                if (Match('+'))
+                {
+                    if (!TryParseUnary(out var rhs)) return false;
+                    value = unchecked(value + rhs);
+                }
+                else if (Match('-'))
+                {
+                    if (!TryParseUnary(out var rhs)) return false;
+                    value = unchecked(value - rhs);
+                }
+                else
+                {
+                    break;
+                }
+            }
+            return true;
+        }
+
+        private bool TryParseUnary(out long value)
+        {
+            if (Match('+')) return TryParseUnary(out value);
+            if (Match('-'))
+            {
+                if (!TryParseUnary(out var v)) { value = 0; return false; }
+                value = unchecked(-v);
+                return true;
+            }
+            if (Match('~'))
+            {
+                if (!TryParseUnary(out var v)) { value = 0; return false; }
+                value = ~v;
+                return true;
+            }
+            return TryParsePrimary(out value);
+        }
+
+        private bool TryParsePrimary(out long value)
+        {
+            SkipWs();
+            value = 0;
+            if (_pos >= _input.Length) return false;
+
+            if (Match('('))
+            {
+                if (!TryParseOr(out value)) return false;
+                return Match(')');
+            }
+
+            // Qualified or simple member identifier (e.g. Read or FlagsEnum.Read)
+            if (char.IsLetter(_input[_pos]) || _input[_pos] == '_')
+            {
+                int start = _pos;
+                while (_pos < _input.Length && (char.IsLetterOrDigit(_input[_pos]) || _input[_pos] is '_' or '.'))
+                {
+                    _pos++;
+                }
+                var ident = _input[start.._pos];
+                var simple = ident.Contains('.') ? ident[(ident.LastIndexOf('.') + 1)..] : ident;
+                return _symbols.TryGetValue(ident, out value) || _symbols.TryGetValue(simple, out value);
+            }
+
+            // Integer literal (decimal, 0x hex, 0b binary, underscores, U/L suffixes)
+            if (char.IsDigit(_input[_pos]))
+            {
+                int start = _pos;
+                while (_pos < _input.Length && (char.IsLetterOrDigit(_input[_pos]) || _input[_pos] == '_'))
+                {
+                    _pos++;
+                }
+                var token = _input[start.._pos].Replace("_", string.Empty, StringComparison.Ordinal).TrimEnd('u', 'U', 'l', 'L');
+                if (token.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+                {
+                    return ulong.TryParse(token[2..], System.Globalization.NumberStyles.HexNumber, null, out var uhex) && AssignUnchecked(uhex, out value);
+                }
+                if (token.StartsWith("0b", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        value = unchecked((long)Convert.ToUInt64(token[2..], 2));
+                        return true;
+                    }
+                    catch
+                    {
+                        return false;
+                    }
+                }
+                return long.TryParse(token, out value) ||
+                       (ulong.TryParse(token, out var udec) && AssignUnchecked(udec, out value));
+            }
+
+            return false;
+        }
+
+        private static bool AssignUnchecked(ulong u, out long value)
+        {
+            value = unchecked((long)u);
+            return true;
+        }
+
+        private void SkipWs()
+        {
+            while (_pos < _input.Length && char.IsWhiteSpace(_input[_pos])) _pos++;
+        }
+
+        private bool Match(char ch)
+        {
+            SkipWs();
+            if (_pos < _input.Length && _input[_pos] == ch)
+            {
+                _pos++;
+                return true;
+            }
+            return false;
+        }
+
+        private bool Match(string op)
+        {
+            SkipWs();
+            if (_pos + op.Length <= _input.Length && _input.AsSpan(_pos, op.Length).SequenceEqual(op))
+            {
+                _pos += op.Length;
+                return true;
+            }
+            return false;
         }
     }
 
@@ -241,9 +598,6 @@ internal sealed partial class CSharpTypeParser : ICodeTypeParser
         Dictionary<string, TypeDefinition> localTypesByName)
     {
         if (string.IsNullOrWhiteSpace(body)) return string.Empty;
-
-        // First collect nested enums inside class body
-        CollectEnums(body, new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase));
 
         var spansToRemove = new List<(int Start, int Length)>();
         int pos = 0;

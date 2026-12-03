@@ -94,7 +94,7 @@ public static partial class CodeTypeImporter
             """),
         new(
             CodeImportLanguage.CSharp,
-            "C# (classes, records, interfaces)",
+            "C# (classes, records, enums, interfaces)",
             "C#",
             "public record Order(Guid Id, string CustomerEmail, decimal Total);",
             """
@@ -390,8 +390,11 @@ public static partial class CodeTypeImporter
     [GeneratedRegex(@"\bpublic\s+record\s+\w+\s*\([^)]*\b(?:String|UUID|BigDecimal|Integer|List<)")]
     private static partial Regex JavaRecordRegex();
 
-    [GeneratedRegex(@"(?m)^\s*(?:public|private|protected|internal)?\s*(?:sealed\s+|abstract\s+|partial\s+|readonly\s+)*(?:class|record|struct|interface)\s+[A-Za-z_]\w*")]
+    [GeneratedRegex(@"(?m)^\s*(?:public|private|protected|internal|file)?\s*(?:sealed\s+|abstract\s+|partial\s+|readonly\s+)*(?:class|record|struct|interface)\s+[A-Za-z_]\w*")]
     private static partial Regex CSharpDeclRegex();
+
+    [GeneratedRegex(@"(?m)(?:\b(?:public|internal|private|protected|file)\s+enum\s+[A-Za-z_]\w*|\benum\s+[A-Za-z_]\w*(?:\s*:\s*[A-Za-z_][\w.]*)?\s*\{[^}]*[,=])")]
+    private static partial Regex CSharpEnumDeclRegex();
 
     [GeneratedRegex(@"(?m)^\s*(?:export\s+)?[A-Za-z_]\w*\??\s*:\s*(?:string|number|boolean|Date|Array<|Record<|[A-Za-z_]\w*(?:\[\])?)\s*;?\s*$")]
     private static partial Regex BareTsPropRegex();
@@ -515,7 +518,7 @@ public static partial class CodeTypeImporter
             return CodeImportLanguage.Java;
         }
 
-        if (csScore > 0 || CSharpDeclRegex().IsMatch(code))
+        if (csScore > 0 || CSharpDeclRegex().IsMatch(code) || CSharpEnumDeclRegex().IsMatch(code))
         {
             return CodeImportLanguage.CSharp;
         }
@@ -646,6 +649,12 @@ public static partial class CodeTypeImporter
                 prop.Description = CodeImportHelpers.Truncate(prop.Description.Trim(), 2000);
                 prop.SortOrder = i;
                 prop.SyncReferencedType();
+            }
+
+            foreach (var member in type.EnumMembers)
+            {
+                member.Name = CodeImportHelpers.Truncate(member.Name.Trim(), 200);
+                member.Description = CodeImportHelpers.Truncate(member.Description.Trim(), 2000);
             }
         }
     }

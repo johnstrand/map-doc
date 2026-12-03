@@ -1,5 +1,7 @@
+using System.Text.Json;
 using MapDoc.Core.ImportExport;
 using MapDoc.Core.Models;
+using MapDoc.Core.Validation;
 using MapDoc.Data;
 using MapDoc.Data.Seeding;
 using MapDoc.Data.Services;
@@ -94,10 +96,16 @@ public class CodeTypeImporterTests
         Assert.Equal(StringSubtype.Date, invoice.Properties.Single(p => p.Name == "DueDate").Type.StringSubtype);
         Assert.Equal(StringSubtype.Duration, invoice.Properties.Single(p => p.Name == "GracePeriod").Type.StringSubtype);
 
+        var invStatusEnum = res.GeneratedTypes.Single(t => t.Name == "InvoiceStatus");
+        Assert.Equal(TypeDefinitionKind.Enum, invStatusEnum.Kind);
+        Assert.Collection(invStatusEnum.EnumMembers,
+            m => { Assert.Equal("Draft", m.Name); Assert.Equal(0, m.Value); },
+            m => { Assert.Equal("Issued", m.Name); Assert.Equal(1, m.Value); },
+            m => { Assert.Equal("Paid", m.Name); Assert.Equal(2, m.Value); });
+
         var status = invoice.Properties.Single(p => p.Name == "Status");
-        Assert.Equal(BaseTypeKind.String, status.Type.BaseKind);
-        Assert.Equal(StringSubtype.Custom, status.Type.StringSubtype);
-        Assert.Equal("InvoiceStatus", status.Type.CustomSubtype);
+        Assert.Equal(BaseTypeKind.Enum, status.Type.BaseKind);
+        Assert.Equal(invStatusEnum.Id, status.Type.EnumTypeId);
 
         var pdf = invoice.Properties.Single(p => p.Name == "PdfAttachment");
         Assert.Equal(StringSubtype.Base64, pdf.Type.StringSubtype);
@@ -665,8 +673,169 @@ public class CodeTypeImporterTests
         Assert.Contains("Invalid XML", badXml.ErrorMessage);
 
         var enumOnly = CodeTypeImporter.Import("public enum Color { Red, Green, Blue }", CodeImportLanguage.CSharp);
-        Assert.False(enumOnly.Success);
-        Assert.Contains("enum", enumOnly.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.True(enumOnly.Success);
+        var color = Assert.Single(enumOnly.GeneratedTypes);
+        Assert.Equal(TypeDefinitionKind.Enum, color.Kind);
+        Assert.Equal(3, color.EnumMembers.Count);
+    }
+
+    [Fact]
+    public async Task CSharpEnums_FirstClassValues_Persistence_Validation_AndSpecExport_Work()
+    {
+        const string code = """
+        namespace Security;
+
+        /// <summary>Permission flags for resources.</summary>
+        [Flags]
+        public enum Permissions : byte
+        {
+            None = 0,
+            /// <summary>Allows reading items.</summary>
+            Read = 1 << 0,
+            Write = 0b0010,
+            Delete = 0x04,
+            ReadWrite = Read | Write,
+            Custom = 10,
+            NextAuto,
+            Neg = -1
+        }
+        """;
+
+        Assert.Equal(CodeImportLanguage.CSharp, CodeTypeImporter.DetectLanguage(code));
+        var res = CodeTypeImporter.Import(code);
+        Assert.True(res.Success, res.ErrorMessage);
+        var perms = Assert.Single(res.GeneratedTypes);
+        Assert.True(perms.IsEnum);
+        Assert.True(perms.IsFlagsEnum);
+        Assert.Equal("Security", perms.Namespace);
+        Assert.Equal("Permission flags for resources.", perms.Description);
+
+        Assert.Equal(
+            [("None", 0L), ("Read", 1L), ("Write", 2L), ("Delete", 4L), ("ReadWrite", 3L), ("Custom", 10L), ("NextAuto", 11L), ("Neg", -1L)],
+            perms.EnumMembers.Select(m => (m.Name, m.Value)).ToList());
+        Assert.Equal("Allows reading items.", perms.EnumMembers.Single(m => m.Name == "Read").Description);
+
+        // Persist in SQLite and reference from an Object type
+        await using var conn = new SqliteConnection("Data Source=:memory:");
+        await conn.OpenAsync();
+        var factory = new TestDbContextFactory(conn);
+        await DatabaseInitializer.InitializeAsync(factory, autoMigrate: true, seedDemoData: false);
+        var catalog = new CatalogService(factory);
+
+        await catalog.SaveImportedTypesAsync(res.GeneratedTypes);
+
+        var otherEnum = await catalog.SaveTypeAsync(new TypeDefinition
+        {
+            Id = Guid.NewGuid(),
+            Kind = TypeDefinitionKind.Enum,
+            Name = "OtherStatus",
+            Namespace = "Security",
+            EnumMembers = [new EnumMemberDefinition { Name = "Open", Value = 1 }]
+        });
+
+        var srcType = await catalog.SaveTypeAsync(new TypeDefinition
+        {
+            Id = Guid.NewGuid(),
+            Name = "SourceDoc",
+            Namespace = "Security",
+            Properties =
+            [
+                new PropertyDefinition { Id = Guid.NewGuid(), Name = "perms", Type = TypeDescriptor.EnumOf(perms.Id) },
+                new PropertyDefinition { Id = Guid.NewGuid(), Name = "flagBool", Type = TypeDescriptor.ScalarBoolean() }
+            ]
+        });
+
+        var tgtType = await catalog.SaveTypeAsync(new TypeDefinition
+        {
+            Id = Guid.NewGuid(),
+            Name = "TargetDoc",
+            Namespace = "Security",
+            Properties =
+            [
+                new PropertyDefinition { Id = Guid.NewGuid(), Name = "samePerms", Type = TypeDescriptor.EnumOf(perms.Id) },
+                new PropertyDefinition { Id = Guid.NewGuid(), Name = "otherStatus", Type = TypeDescriptor.EnumOf(otherEnum.Id) },
+                new PropertyDefinition { Id = Guid.NewGuid(), Name = "label", Type = TypeDescriptor.ScalarString() },
+                new PropertyDefinition { Id = Guid.NewGuid(), Name = "code", Type = TypeDescriptor.ScalarNumber(NumberSubtype.Int32) },
+                new PropertyDefinition { Id = Guid.NewGuid(), Name = "flagBool", Type = TypeDescriptor.ScalarBoolean() }
+            ]
+        });
+
+        // Deletion protection prevents deleting an Enum referenced by a property
+        var (deleted, reasons) = await catalog.DeleteTypeAsync(perms.Id);
+        Assert.False(deleted);
+        Assert.Contains(reasons, r => r.Contains("SourceDoc.perms"));
+
+        // Bundle export/import round-trip preserves Enum members
+        var bundle = await catalog.ExportBundleAsync();
+        var exportedPerms = bundle.Types.Single(t => t.Id == perms.Id);
+        Assert.True(exportedPerms.IsEnum);
+        Assert.True(exportedPerms.IsFlagsEnum);
+        Assert.Equal(8, exportedPerms.EnumMembers.Count);
+
+        // MappingValidator enum compatibility rules
+        var typeDict = (await catalog.GetTypeCatalogDictionaryAsync());
+        var typeNames = typeDict.ToDictionary(k => k.Key, v => v.Value.Name);
+
+        Assert.Equal(ValidationSeverity.Valid,
+            MappingValidator.EvaluateConcreteTypes(TypeDescriptor.EnumOf(perms.Id), TypeDescriptor.EnumOf(perms.Id), typeNames).Severity);
+        Assert.Equal(ValidationSeverity.Warning,
+            MappingValidator.EvaluateConcreteTypes(TypeDescriptor.EnumOf(perms.Id), TypeDescriptor.EnumOf(otherEnum.Id), typeNames).Severity);
+        Assert.Equal(ValidationSeverity.Warning,
+            MappingValidator.EvaluateConcreteTypes(TypeDescriptor.EnumOf(perms.Id), TypeDescriptor.ScalarString(), typeNames).Severity);
+        Assert.Equal(ValidationSeverity.Warning,
+            MappingValidator.EvaluateConcreteTypes(TypeDescriptor.EnumOf(perms.Id), TypeDescriptor.ScalarNumber(NumberSubtype.Int32), typeNames).Severity);
+        Assert.Equal(ValidationSeverity.Error,
+            MappingValidator.EvaluateConcreteTypes(TypeDescriptor.EnumOf(perms.Id), TypeDescriptor.ScalarBoolean(), typeNames).Severity);
+        Assert.Equal(ValidationSeverity.Error,
+            MappingValidator.EvaluateConcreteTypes(TypeDescriptor.EnumOf(perms.Id), TypeDescriptor.ObjectOf(srcType.Id), typeNames).Severity);
+
+        // Functoid AnyScalar accepts Enum
+        var concatFn = (await catalog.GetFunctoidsAsync()).First(f => f.Inputs.Any(i => i.TypeSpec.Wildcard == PortWildcardKind.AnyScalar));
+        var mapping = await catalog.CreateMappingAsync("EnumMapTest", "Security", "", srcType.Id, tgtType.Id);
+        var page = mapping.GridPages.Single();
+        page.FunctoidInstances.Add(new MappingFunctoidInstance
+        {
+            Id = Guid.NewGuid(),
+            GridPageId = page.Id,
+            FunctoidDefinitionId = concatFn.Id,
+            FunctoidDefinition = concatFn
+        });
+        var inst = page.FunctoidInstances.Single();
+        page.Links.Add(new MappingLink
+        {
+            Id = Guid.NewGuid(),
+            GridPageId = page.Id,
+            SourcePropertyPath = srcType.Properties[0].Id.ToString(),
+            TargetFunctoidInstanceId = inst.Id,
+            TargetInputIndex = 0
+        });
+        page.Links.Add(new MappingLink
+        {
+            Id = Guid.NewGuid(),
+            GridPageId = page.Id,
+            SourceFunctoidInstanceId = inst.Id,
+            TargetPropertyPath = tgtType.Properties.Single(p => p.Name == "label").Id.ToString()
+        });
+        var report = MappingValidator.Validate(mapping, typeDict, await catalog.GetFunctoidCatalogDictionaryAsync());
+        Assert.Equal(0, report.ErrorCount);
+
+        // Spec Exporter: JSON Schema preview & Markdown/HTML Enum Definitions
+        var enumSchemaJson = MappingSpecExporter.GenerateJsonSchemaPreview(perms, typeDict);
+        using (var doc = JsonDocument.Parse(enumSchemaJson))
+        {
+            Assert.Equal("integer", doc.RootElement.GetProperty("type").GetString());
+            Assert.True(doc.RootElement.GetProperty("x-flags").GetBoolean());
+            Assert.Equal(8, doc.RootElement.GetProperty("enum").GetArrayLength());
+            Assert.Equal("None", doc.RootElement.GetProperty("x-enumNames")[0].GetString());
+        }
+
+        var md = MappingSpecExporter.ExportMarkdown(mapping, typeDict, await catalog.GetFunctoidCatalogDictionaryAsync());
+        Assert.Contains("## Enum Definitions", md);
+        Assert.Contains("`ReadWrite` | `3`", md);
+
+        var html = MappingSpecExporter.ExportHtml(mapping, typeDict, await catalog.GetFunctoidCatalogDictionaryAsync());
+        Assert.Contains("<h2>Enum Definitions</h2>", html);
+        Assert.Contains("<code>ReadWrite</code>", html);
     }
 
     private sealed class TestDbContextFactory(SqliteConnection connection) : IDbContextFactory<MapDocDbContext>
