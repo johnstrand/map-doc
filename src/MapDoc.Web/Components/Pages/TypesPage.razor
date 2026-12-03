@@ -242,11 +242,11 @@
     var placeholderText = currentLangInfo?.Placeholder
         ?? "Paste JSON, JSON Schema, C#, TypeScript, SQL DDL, Python, Go, XML/XSD, GraphQL, Java, or Protobuf...";
 
-    <div class="modal-backdrop" @onclick="() => _showImportModal = false">
+    <div class="modal-backdrop" @onclick="CloseImportModal">
         <div class="modal-panel" style="max-width:820px;" @onclick:stopPropagation="true">
             <div class="modal-header">
                 <span>Create Types from Pasted Code / Schema</span>
-                <button type="button" class="btn btn-xs btn-ghost" @onclick="() => _showImportModal = false">✕</button>
+                <button type="button" class="btn btn-xs btn-ghost" @onclick="CloseImportModal">✕</button>
             </div>
             <div class="modal-body">
                 <div style="display:grid; grid-template-columns:1.2fr 1fr 1fr; gap:10px;">
@@ -343,7 +343,7 @@
                 }
             </div>
             <div class="modal-footer">
-                <button type="button" class="btn" @onclick="() => _showImportModal = false">Cancel</button>
+                <button type="button" class="btn" @onclick="CloseImportModal">Cancel</button>
                 <button type="button" class="btn btn-primary" @onclick="CommitCodeImportAsync">Import into Catalog</button>
             </div>
         </div>
@@ -581,10 +581,23 @@
 
     private void OpenImportModal()
     {
-        _importPreview = null;
-        _importLanguage = CodeImportLanguage.Auto;
-        _importNamespace = _selectedNamespace;
+        ResetImportModalState();
         _showImportModal = true;
+    }
+
+    private void CloseImportModal()
+    {
+        _showImportModal = false;
+        ResetImportModalState();
+    }
+
+    private void ResetImportModalState()
+    {
+        _importLanguage = CodeImportLanguage.Auto;
+        _importRootName = "ImportedType";
+        _importNamespace = _selectedNamespace;
+        _importCodeText = string.Empty;
+        _importPreview = null;
     }
 
     private void OnImportLanguageChanged(ChangeEventArgs e)
@@ -636,9 +649,11 @@
         await Catalog.SaveImportedTypesAsync(_importPreview.GeneratedTypes);
         await ReloadCatalogAsync();
         var root = _importPreview.RootType!;
-        _showImportModal = false;
+        var count = _importPreview.GeneratedTypes.Count;
+        var mode = _importPreview.DetectedMode;
+        CloseImportModal();
         _isErrorBanner = false;
-        _statusBanner = $"Imported {_importPreview.GeneratedTypes.Count} type(s) via {_importPreview.DetectedMode}.";
+        _statusBanner = $"Imported {count} type(s) via {mode}.";
         Nav.NavigateTo($"/types/{root.Id}");
     }
 
