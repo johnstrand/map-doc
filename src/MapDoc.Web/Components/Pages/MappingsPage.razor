@@ -30,7 +30,12 @@
         <input class="input input-sm" style="max-width:320px;" placeholder="Search mappings..." @bind="_search" @bind:event="oninput" />
         @foreach (var ns in _namespaces)
         {
-            <button type="button" class="btn btn-xs @(_selectedNs == ns ? "btn-primary" : "")" @onclick="() => _selectedNs = _selectedNs == ns ? string.Empty : ns">@ns</button>
+            <button type="button"
+                    class="btn btn-xs @(_selectedNs == ns ? "btn-primary" : "")"
+                    title="@ns"
+                    @onclick="() => _selectedNs = _selectedNs == ns ? string.Empty : ns">
+                @NamespaceFormatter.Abbreviate(ns, 26)
+            </button>
         }
     </div>
 
@@ -54,7 +59,7 @@
                             <div>
                                 @if (!string.IsNullOrWhiteSpace(m.Namespace))
                                 {
-                                    <span class="pill pill-ns" style="margin-bottom:4px;">@m.Namespace</span>
+                                    <span class="pill pill-ns" style="margin-bottom:4px;" title="@m.Namespace">@NamespaceFormatter.Abbreviate(m.Namespace, 26)</span>
                                 }
                                 <h2 style="margin:2px 0 4px; font-size:16px;">
                                     <a href="/mappings/@m.Id" style="color:var(--text-primary);">@m.Name</a>
@@ -79,9 +84,9 @@
                         </div>
 
                         <div style="padding:8px 10px; border-radius:6px; background:var(--bg-elevated); display:flex; align-items:center; justify-content:space-between; gap:8px; margin:8px 0;">
-                            <code style="font-size:12px;">@(m.SourceType?.QualifiedName ?? "(missing)")</code>
+                            <code style="font-size:12px;" title="@(m.SourceType?.QualifiedName ?? "(missing)")">@(m.SourceType is null ? "(missing)" : NamespaceFormatter.FormatQualifiedAbbreviated(m.SourceType.Namespace, m.SourceType.Name, 22))</code>
                             <span style="color:var(--accent); font-weight:700;">──▶</span>
-                            <code style="font-size:12px;">@(m.TargetType?.QualifiedName ?? "(missing)")</code>
+                            <code style="font-size:12px;" title="@(m.TargetType?.QualifiedName ?? "(missing)")">@(m.TargetType is null ? "(missing)" : NamespaceFormatter.FormatQualifiedAbbreviated(m.TargetType.Namespace, m.TargetType.Name, 22))</code>
                         </div>
 
                         @if (!string.IsNullOrWhiteSpace(m.Description))

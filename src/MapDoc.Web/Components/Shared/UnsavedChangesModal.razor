@@ -1,0 +1,32 @@
+@if (IsOpen)
+{
+    <div class="modal-backdrop" style="z-index:140;" @onclick="OnStay">
+        <div class="modal-panel" style="max-width:480px;" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <span>Unsaved Changes</span>
+                <button type="button" class="btn btn-xs btn-ghost" disabled="@IsSaving" @onclick="OnStay">✕</button>
+            </div>
+            <div class="modal-body">
+                <p style="margin:0; font-size:13px; line-height:1.5;">
+                    You have unsaved changes to <strong>@ContextLabel</strong>. What would you like to do before leaving?
+                </p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn" disabled="@IsSaving" @onclick="OnStay">Stay</button>
+                <button type="button" class="btn btn-danger" disabled="@IsSaving" @onclick="OnDiscard">Discard Changes</button>
+                <button type="button" class="btn btn-primary" disabled="@IsSaving" @onclick="OnSaveAndContinue">
+                    @(IsSaving ? "Saving..." : "Save & Continue")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public string ContextLabel { get; set; } = "this item";
+    [Parameter] public bool IsSaving { get; set; }
+    [Parameter] public EventCallback OnSaveAndContinue { get; set; }
+    [Parameter] public EventCallback OnDiscard { get; set; }
+    [Parameter] public EventCallback OnStay { get; set; }
+}

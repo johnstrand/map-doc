@@ -346,11 +346,25 @@ internal static partial class ExcelNotation
             }
         }
 
-        foreach (var (k, v) in inst.ConfigValues)
+        if (def?.PresetKey == "preset.constant" && ConstantFunctoidHelper.IsEnumConstant(inst, out _, out _))
         {
-            if (!string.IsNullOrEmpty(v))
+            var enumDef = ConstantFunctoidHelper.ResolveReferencedEnum(inst, typeCatalog);
+            var enumTypeLabel = enumDef?.QualifiedName ?? "unknown";
+            var val = inst.ConfigValues.GetValueOrDefault(ConstantFunctoidHelper.KeyValue, string.Empty).Trim();
+            if (!string.IsNullOrEmpty(val))
             {
-                args.Add($"{k}=\"{EscapeQuoted(v)}\"");
+                args.Add($"value=\"{EscapeQuoted(val)}\"");
+            }
+            args.Add($"type=\"enum:{EscapeQuoted(enumTypeLabel)}\"");
+        }
+        else
+        {
+            foreach (var (k, v) in inst.ConfigValues)
+            {
+                if (!string.IsNullOrEmpty(v))
+                {
+                    args.Add($"{k}=\"{EscapeQuoted(v)}\"");
+                }
             }
         }
 

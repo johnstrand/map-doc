@@ -5,15 +5,15 @@ A **.NET 10 Blazor** application for visually designing, validating, and documen
 ## Features
 
 - **Rich Schema & Type Studio (`/types`)**:
-  - Define reusable types organized by **Namespaces** and **Tags**.
-  - Base types: `string`, `boolean`, `number`, `array`, `object` with OpenAPI-grade subtypes (`uuid`, `date`, `time`, `datetime`, `duration`, `uri`, `email`, `base64`, custom formats; `int32`, `int64`, `float`, `double`, `decimal`).
+  - Define reusable types organized by **Namespaces** and **Tags**, with compact Type-first navigation, smart abbreviation for long dotted namespaces, and bulk **Rename / Prefix-Replace Namespaces**.
+  - Base types: `string`, `boolean`, `number`, `array`, `object` with OpenAPI-grade subtypes (`uuid`, `date`, `time`, `datetime`, `duration`, `uri`, `email`, `base64`, custom formats; `int32`, `int64`, `float`, `double`, `decimal`), plus named and `[Flags]` **Enums**.
   - Recursive **Arrays** (arrays of formatted scalars, arrays of objects, multidimensional arrays) and **Object** references (including **self-referential** and mutually recursive schemas, plus untyped objects).
-  - `Nullable` and `Optional` flags on every property.
+  - `Nullable` and `Optional` flags on every property, plus **unsaved-changes navigation guards** on editing forms.
   - **Code & Schema Importer**: Infer types and nested schemas from sample payloads or source definitions (JSON, JSON Schema, C#, TypeScript, SQL DDL, Python, Go, XML, GraphQL, Java, Protobuf).
-  - **.NET Assembly & Package Importer**: Upload one or more `.dll`/`.exe` assemblies, optional `.xml` doc files, or `.nupkg`/`.zip` packages; browse and select types/enums with automatic transitive dependency resolution, closed generic materialization, and graceful handling of missing referenced assemblies via pure ECMA-335 metadata inspection.
+  - **.NET Assembly & Package Importer**: Drag-and-drop (or browse) multiple `.dll`/`.exe` assemblies, optional `.xml` doc files, or `.nupkg`/`.zip` packages incrementally; browse and select types/enums with automatic transitive dependency resolution, closed generic materialization, non-flattening namespace prefix replacement, and graceful handling of missing referenced assemblies via pure ECMA-335 metadata inspection.
   - **Structured Import Preview**: Inspect derived types in collapsible cards with structured property/enum tables, inline nested `Object`/`Object[]` tree expansion, per-type selection checkboxes, dependency warnings, and **Reuse existing** vs **Update existing in-place** collision handling.
 - **Preset & Custom Functoids (`/functoids`)**:
-  - 40 built-in **Preset Functoids** across Conversion (`ToString`, `ToInt32`, `ToDecimal`, `ParseDate`, `FormatDate`, ...), String (`Concat`, `Substring`, `Split`, ...), Math (`Add`, `Multiply`, `Round`, ...), Logical (`Equals`, `IfThenElse`, `ValueMapping`, `Coalesce`, ...), 0-input Generators (`Constant`, `UtcNow`, `Today`, `NewUuid`), and Collection aggregators (`Count`, `First`, `Last`, `Join`, `Sum`, `ToArray`).
+  - 40 built-in **Preset Functoids** across Conversion (`ToString`, `ToInt32`, `ToDecimal`, `ParseDate`, `FormatDate`, ...), String (`Concat`, `Substring`, `Split`, ...), Math (`Add`, `Multiply`, `Round`, ...), Logical (`Equals`, `IfThenElse`, `ValueMapping`, `Coalesce`, ...), 0-input Generators (`Constant` supporting both scalars and catalog/flags `Enums`, `UtcNow`, `Today`, `NewUuid`), and Collection aggregators (`Count`, `First`, `Last`, `Join`, `Sum`, `ToArray`).
   - Define reusable **Custom Functoids** with `0..N` or variadic typed/wildcard inputs, `1` output, optional literal configuration fields, and array-aggregation behavior.
 - **BizTalk-Style Visual Mapper Studio (`/mappings/{id}`)**:
   - **3-Pane Split Stage**: Collapsible Source Type tree (left), interactive 60fps SVG Bézier wire & Functoid canvas (center), and Target Type tree (right).

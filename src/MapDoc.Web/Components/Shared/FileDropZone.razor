@@ -1,0 +1,71 @@
+<div class="file-dropzone @(_dragDepth > 0 && !Disabled ? "drag-over" : "") @(Disabled ? "disabled" : "")"
+     @ondragenter="OnDragEnter"
+     @ondragover:preventDefault="true"
+     @ondragleave="OnDragLeave"
+     @ondrop="OnDrop">
+    @if (Multiple)
+    {
+        <InputFile class="file-dropzone-input"
+                   OnChange="HandleChangeAsync"
+                   multiple
+                   accept="@Accept"
+                   disabled="@Disabled" />
+    }
+    else
+    {
+        <InputFile class="file-dropzone-input"
+                   OnChange="HandleChangeAsync"
+                   accept="@Accept"
+                   disabled="@Disabled" />
+    }
+
+    <div style="pointer-events:none; display:flex; flex-direction:column; align-items:center; gap:4px;">
+        <div style="font-size:13px; font-weight:600; color:var(--text-primary);">
+            @Prompt
+        </div>
+        @if (!string.IsNullOrWhiteSpace(Hint))
+        {
+            <div style="font-size:11.5px; color:var(--text-muted);">
+                @Hint
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter] public EventCallback<InputFileChangeEventArgs> OnFilesSelected { get; set; }
+    [Parameter] public string Accept { get; set; } = string.Empty;
+    [Parameter] public bool Multiple { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string Prompt { get; set; } = "Drag & drop file(s) here, or click to browse";
+    [Parameter] public string? Hint { get; set; }
+
+    private int _dragDepth;
+
+    private void OnDragEnter()
+    {
+        if (!Disabled)
+        {
+            _dragDepth++;
+        }
+    }
+
+    private void OnDragLeave()
+    {
+        if (_dragDepth > 0)
+        {
+            _dragDepth--;
+        }
+    }
+
+    private void OnDrop()
+    {
+        _dragDepth = 0;
+    }
+
+    private async Task HandleChangeAsync(InputFileChangeEventArgs e)
+    {
+        _dragDepth = 0;
+        await OnFilesSelected.InvokeAsync(e);
+    }
+}

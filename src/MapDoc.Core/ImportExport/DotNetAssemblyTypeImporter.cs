@@ -32,7 +32,24 @@ public sealed class DotNetImportOptions
     public bool RespectJsonAttributes { get; set; } = true;
     public bool UpdateExistingTypes { get; set; }
     public string TargetNamespace { get; set; } = string.Empty;
+    public string NamespacePrefixFrom { get; set; } = string.Empty;
+    public string NamespacePrefixTo { get; set; } = string.Empty;
     public IReadOnlyList<TypeDefinition>? ExistingCatalogTypes { get; set; }
+
+    public string ResolveEffectiveNamespace(string? rawNamespace)
+    {
+        if (!string.IsNullOrWhiteSpace(TargetNamespace))
+        {
+            return CodeImportHelpers.ResolveNamespace(TargetNamespace, rawNamespace);
+        }
+
+        if (!string.IsNullOrWhiteSpace(NamespacePrefixFrom))
+        {
+            return NamespaceBulkRenamer.ApplyPrefixReplace(rawNamespace, NamespacePrefixFrom, NamespacePrefixTo);
+        }
+
+        return rawNamespace?.Trim() ?? string.Empty;
+    }
 }
 
 /// <summary>
@@ -116,6 +133,52 @@ public static partial class DotNetAssemblyTypeImporter
 
     [GeneratedRegex(@"^net(\d+)$", RegexOptions.IgnoreCase)]
     private static partial Regex NetFrameworkTfmRegex();
+
+    /// <summary>
+    /// Merges newly dropped or selected files into an existing upload list, overwriting matching filenames case-insensitively.
+    /// </summary>
+    public static List<DotNetUploadedFile> MergeUploadedFiles(
+        IReadOnlyList<DotNetUploadedFile>? existing,
+        IReadOnlyList<DotNetUploadedFile>? incoming)
+    {
+        var merged = existing is null ? [] : new List<DotNetUploadedFile>(existing);
+        if (incoming is null || incoming.Count == 0)
+        {
+            return merged;
+        }
+
+        foreach (var file in incoming)
+        {
+            int idx = merged.FindIndex(f => string.Equals(f.FileName, file.FileName, StringComparison.OrdinalIgnoreCase));
+            if (idx >= 0)
+            {
+                merged[idx] = file;
+            }
+            else
+            {
+                merged.Add(file);
+            }
+        }
+
+        return merged;
+    }
+
+    /// <summary>
+    /// Removes a previously uploaded file by case-insensitive filename.
+    /// </summary>
+    public static List<DotNetUploadedFile> RemoveUploadedFile(
+        IReadOnlyList<DotNetUploadedFile>? existing,
+        string fileName)
+    {
+        if (existing is null || existing.Count == 0)
+        {
+            return [];
+        }
+
+        return existing
+            .Where(f => !string.Equals(f.FileName, fileName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+    }
 
     /// <summary>
     /// Parses uploaded .NET assemblies, archives, and XML doc files into an inspectable metadata workspace.
@@ -1491,7 +1554,7 @@ internal sealed class DependencyResolver
             return existingNode;
         }
 
-        var targetNs = CodeImportHelpers.ResolveNamespace(_options.TargetNamespace, entry.Namespace);
+        var targetNs = _options.ResolveEffectiveNamespace(entry.Namespace);
         var targetName = genericArgs.IsDefaultOrEmpty
             ? entry.DisplayName
             : FormatClosedGenericName(entry.DisplayName, genericArgs);
@@ -1837,7 +1900,7 @@ internal sealed class DependencyResolver
 
         // Fallback: copy properties from existing catalog type if base class lives there
         var catalogMatch = FindExistingCatalogMatch(
-            CodeImportHelpers.ResolveNamespace(_options.TargetNamespace, named.Namespace),
+            _options.ResolveEffectiveNamespace(named.Namespace),
             named.DisplayName,
             TypeDefinitionKind.Object)
             ?? FindExistingCatalogMatch(named.Namespace, named.DisplayName, TypeDefinitionKind.Object);
@@ -2094,7 +2157,7 @@ internal sealed class DependencyResolver
 
         if (_options.ExistingCatalogTypes is { Count: > 0 } existing)
         {
-            var effectiveNs = CodeImportHelpers.ResolveNamespace(_options.TargetNamespace, named.Namespace);
+            var effectiveNs = _options.ResolveEffectiveNamespace(named.Namespace);
             var targetQualified = string.IsNullOrEmpty(effectiveNs) ? candidateName : $"{effectiveNs}.{candidateName}";
             var rawQualified = string.IsNullOrEmpty(named.Namespace) ? candidateName : $"{named.Namespace}.{candidateName}";
 

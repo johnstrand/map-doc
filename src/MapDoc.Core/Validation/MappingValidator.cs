@@ -24,7 +24,8 @@ public enum ValidationCode
     IncompatibleObjectTypes,
     NullabilityMismatch,
     OptionalityMismatch,
-    RepeatingToSingleCardinality
+    RepeatingToSingleCardinality,
+    InvalidEnumConstantValue
 }
 
 public sealed class ValidationDiagnostic
@@ -304,6 +305,35 @@ public static class MappingValidator
                     FunctoidInstanceId = inst.Id
                 });
             }
+
+            if (def.PresetKey == "preset.constant" && ConstantFunctoidHelper.IsEnumConstant(inst, out _, out _))
+            {
+                var (enumOk, enumErr) = ConstantFunctoidHelper.ValidateEnumConstant(inst, typeCatalog);
+                if (!enumOk && !string.IsNullOrWhiteSpace(enumErr))
+                {
+                    AddDiagnostic(report, new ValidationDiagnostic
+                    {
+                        Severity = ValidationSeverity.Error,
+                        Code = ValidationCode.InvalidEnumConstantValue,
+                        Message = enumErr,
+                        GridPageId = page.Id,
+                        GridPageName = page.Name,
+                        FunctoidInstanceId = inst.Id
+                    });
+
+                    if (outgoingByFunctoid.TryGetValue(inst.Id, out var outLinks))
+                    {
+                        foreach (var outLink in outLinks)
+                        {
+                            var existingSev = report.LinkSeverities.GetValueOrDefault(outLink.Id, ValidationSeverity.Valid);
+                            if (ValidationSeverity.Error > existingSev)
+                            {
+                                report.LinkSeverities[outLink.Id] = ValidationSeverity.Error;
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Memoized evaluation of functoid outputs (supports multi-hop DAG type inference)
@@ -387,7 +417,7 @@ public static class MappingValidator
                     }
                     case OutputInferenceRule.FromConstantConfig:
                     {
-                        resolvedOutput = PortTypeSpec.Of(ResolveConstantConfigType(inst));
+                        resolvedOutput = PortTypeSpec.Of(ConstantFunctoidHelper.ResolveOutputType(inst, typeCatalog));
                         break;
                     }
                 }
@@ -886,28 +916,6 @@ public static class MappingValidator
         }
 
         return false;
-    }
-
-    private static TypeDescriptor ResolveConstantConfigType(MappingFunctoidInstance inst)
-    {
-        var raw = inst.ConfigValues.TryGetValue("type", out var t) ? t.Trim().ToLowerInvariant() : "string";
-        return raw switch
-        {
-            "bool" or "boolean" => TypeDescriptor.ScalarBoolean(),
-            "int" or "int32" or "integer" => TypeDescriptor.ScalarNumber(NumberSubtype.Int32),
-            "long" or "int64" => TypeDescriptor.ScalarNumber(NumberSubtype.Int64),
-            "float" => TypeDescriptor.ScalarNumber(NumberSubtype.Float),
-            "double" => TypeDescriptor.ScalarNumber(NumberSubtype.Double),
-            "decimal" => TypeDescriptor.ScalarNumber(NumberSubtype.Decimal),
-            "number" => TypeDescriptor.ScalarNumber(NumberSubtype.None),
-            "uuid" or "guid" => TypeDescriptor.ScalarString(StringSubtype.Uuid),
-            "date" => TypeDescriptor.ScalarString(StringSubtype.Date),
-            "time" => TypeDescriptor.ScalarString(StringSubtype.Time),
-            "datetime" => TypeDescriptor.ScalarString(StringSubtype.DateTime),
-            "uri" or "url" => TypeDescriptor.ScalarString(StringSubtype.Uri),
-            "email" => TypeDescriptor.ScalarString(StringSubtype.Email),
-            _ => TypeDescriptor.ScalarString()
-        };
     }
 
     private static HashSet<Guid> DetectFunctoidCycles(MappingGridPage page)

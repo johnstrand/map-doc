@@ -74,9 +74,22 @@ public static class MappingSpecExporter
                     var def = inst.FunctoidDefinition ?? (functoidCatalog.TryGetValue(inst.FunctoidDefinitionId, out var d) ? d : null);
                     var fname = def?.Name ?? "(unknown)";
                     var cat = def?.Category.ToString() ?? "-";
-                    var cfg = inst.ConfigValues.Count == 0
-                        ? "—"
-                        : string.Join("; ", inst.ConfigValues.Where(kv => !string.IsNullOrEmpty(kv.Value)).Select(kv => $"{kv.Key}=\"{kv.Value}\""));
+                    string cfg;
+                    if (def?.PresetKey == "preset.constant" && ConstantFunctoidHelper.IsEnumConstant(inst, out _, out _))
+                    {
+                        var enumDef = ConstantFunctoidHelper.ResolveReferencedEnum(inst, typeCatalog);
+                        var enumLabel = enumDef?.QualifiedName ?? "unknown";
+                        var enumVal = inst.ConfigValues.GetValueOrDefault(ConstantFunctoidHelper.KeyValue, string.Empty).Trim();
+                        cfg = string.IsNullOrEmpty(enumVal)
+                            ? $"type=\"enum:{enumLabel}\""
+                            : $"value=\"{enumVal}\"; type=\"enum:{enumLabel}\"";
+                    }
+                    else
+                    {
+                        cfg = inst.ConfigValues.Count == 0
+                            ? "—"
+                            : string.Join("; ", inst.ConfigValues.Where(kv => !string.IsNullOrEmpty(kv.Value)).Select(kv => $"{kv.Key}=\"{kv.Value}\""));
+                    }
                     var comment = string.IsNullOrWhiteSpace(inst.Comment) ? "—" : inst.Comment;
                     sb.AppendLine($"| `{EscapeMd(fname)}` | {cat} | {EscapeMd(string.IsNullOrEmpty(cfg) ? "—" : cfg)} | {EscapeMd(comment)} |");
                 }
@@ -108,7 +121,7 @@ public static class MappingSpecExporter
             AppendTypeSchemaMarkdown(sb, "Target Schema", targetType, typeNames);
         }
 
-        var referencedEnums = CollectReferencedEnums(sourceType, targetType, typeCatalog);
+        var referencedEnums = CollectReferencedEnums(mapping, sourceType, targetType, typeCatalog);
         if (referencedEnums.Count > 0)
         {
             AppendEnumCatalogMarkdown(sb, referencedEnums);
@@ -201,7 +214,7 @@ public static class MappingSpecExporter
             sb.AppendLine("</tbody></table>");
         }
 
-        var referencedEnums = CollectReferencedEnums(sourceType, targetType, typeCatalog);
+        var referencedEnums = CollectReferencedEnums(mapping, sourceType, targetType, typeCatalog);
         if (referencedEnums.Count > 0)
         {
             AppendEnumCatalogHtml(sb, referencedEnums);
@@ -566,6 +579,15 @@ public static class MappingSpecExporter
             }
         }
 
+        if (def?.PresetKey == "preset.constant" && ConstantFunctoidHelper.IsEnumConstant(inst, out _, out _))
+        {
+            var enumDef = ConstantFunctoidHelper.ResolveReferencedEnum(inst, typeCatalog);
+            var enumName = enumDef?.QualifiedName ?? "Enum";
+            var val = inst.ConfigValues.GetValueOrDefault(ConstantFunctoidHelper.KeyValue, string.Empty).Trim();
+            visited.Remove(instanceId);
+            return string.IsNullOrEmpty(val) ? $"Constant({enumName})" : $"Constant({enumName}.{val})";
+        }
+
         foreach (var (k, v) in inst.ConfigValues)
         {
             if (!string.IsNullOrWhiteSpace(v))
@@ -608,6 +630,7 @@ public static class MappingSpecExporter
     }
 
     private static List<TypeDefinition> CollectReferencedEnums(
+        MappingDefinition? mapping,
         TypeDefinition? sourceType,
         TypeDefinition? targetType,
         IReadOnlyDictionary<Guid, TypeDefinition> typeCatalog)
@@ -653,6 +676,19 @@ public static class MappingSpecExporter
 
         ScanType(sourceType);
         ScanType(targetType);
+
+        if (mapping is not null)
+        {
+            foreach (var fi in mapping.GridPages.SelectMany(p => p.FunctoidInstances))
+            {
+                var constEnum = ConstantFunctoidHelper.ResolveReferencedEnum(fi, typeCatalog);
+                if (constEnum is not null)
+                {
+                    enums.TryAdd(constEnum.Id, constEnum);
+                }
+            }
+        }
+
         return enums.Values.OrderBy(e => e.QualifiedName, StringComparer.OrdinalIgnoreCase).ToList();
     }
 

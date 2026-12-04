@@ -1345,6 +1345,14 @@ public static partial class ExcelCatalogImporter
                 {
                     var newFuncId = Guid.NewGuid();
                     funcIdMap[sf.Id] = newFuncId;
+                    var clonedCfg = new Dictionary<string, string>(sf.ConfigValues, StringComparer.OrdinalIgnoreCase);
+                    if (clonedCfg.TryGetValue(ConstantFunctoidHelper.KeyEnumTypeId, out var rawEid) &&
+                        Guid.TryParse(rawEid, out var oldEid) &&
+                        _typeIdRemap.TryGetValue(oldEid, out var mappedEid))
+                    {
+                        clonedCfg[ConstantFunctoidHelper.KeyEnumTypeId] = mappedEid.ToString("D");
+                    }
+
                     newFuncs.Add(new MappingFunctoidInstance
                     {
                         Id = newFuncId,
@@ -1354,7 +1362,7 @@ public static partial class ExcelCatalogImporter
                         Y = sf.Y,
                         Comment = sf.Comment,
                         LabelOverride = sf.LabelOverride,
-                        ConfigValues = new Dictionary<string, string>(sf.ConfigValues, StringComparer.OrdinalIgnoreCase)
+                        ConfigValues = clonedCfg
                     });
                 }
 
@@ -1712,6 +1720,25 @@ public static partial class ExcelCatalogImporter
                                 existingGuidPath = suffixMatches[0];
                             }
                         }
+
+                        if (!matchesSource &&
+                            def.PresetKey == "preset.constant" &&
+                            call.Arguments.Count == 1 &&
+                            token.LastIndexOf('.') is > 0 and int lastDot &&
+                            !PathExistsOnType(srcRoot, token))
+                        {
+                            var enumRef = token[..lastDot].Trim();
+                            var memberPart = token[(lastDot + 1)..].Trim();
+                            var resolvedEnum = ResolveTypeForDescriptor(enumRef, effectiveNs, TypeDefinitionKind.Enum);
+                            if (resolvedEnum is not null)
+                            {
+                                inst.ConfigValues[ConstantFunctoidHelper.KeyType] = "enum";
+                                inst.ConfigValues[ConstantFunctoidHelper.KeyEnumTypeId] = resolvedEnum.Id.ToString("D");
+                                inst.ConfigValues[ConstantFunctoidHelper.KeyValue] = memberPart;
+                                break;
+                            }
+                        }
+
                         if (!matchesSource && ExcelNotation.TryInferLiteralConstantType(token, out var litType) &&
                             !PathExistsOnType(srcRoot, token))
                         {
@@ -1742,6 +1769,34 @@ public static partial class ExcelCatalogImporter
                             TargetInputIndex = positionalPin++
                         });
                         break;
+                    }
+                }
+            }
+
+            if (def.PresetKey == "preset.constant" &&
+                inst.ConfigValues.TryGetValue(ConstantFunctoidHelper.KeyType, out var rawConstType) &&
+                rawConstType.StartsWith("enum:", StringComparison.OrdinalIgnoreCase))
+            {
+                var enumTarget = rawConstType["enum:".Length..].Trim();
+                TypeDefinition? resolvedEnum = Guid.TryParse(enumTarget, out var parsedEid) &&
+                                               LookupTypeById(parsedEid) is { IsEnum: true } byId
+                    ? byId
+                    : ResolveTypeForDescriptor(enumTarget, effectiveNs, TypeDefinitionKind.Enum);
+
+                if (resolvedEnum is not null)
+                {
+                    inst.ConfigValues[ConstantFunctoidHelper.KeyType] = "enum";
+                    inst.ConfigValues[ConstantFunctoidHelper.KeyEnumTypeId] = resolvedEnum.Id.ToString("D");
+
+                    if (inst.ConfigValues.TryGetValue(ConstantFunctoidHelper.KeyValue, out var curVal) &&
+                        !string.IsNullOrWhiteSpace(curVal))
+                    {
+                        var tokens = ConstantFunctoidHelper.ParseFlagOrMemberTokens(curVal, resolvedEnum.IsFlagsEnum);
+                        var canonicalByUpper = resolvedEnum.EnumMembers.ToDictionary(m => m.Name, m => m.Name, StringComparer.OrdinalIgnoreCase);
+                        var normalizedTokens = tokens.Select(t => canonicalByUpper.TryGetValue(t, out var cname) ? cname : t).ToList();
+                        inst.ConfigValues[ConstantFunctoidHelper.KeyValue] = resolvedEnum.IsFlagsEnum
+                            ? string.Join(", ", normalizedTokens)
+                            : normalizedTokens.FirstOrDefault() ?? string.Empty;
                     }
                 }
             }

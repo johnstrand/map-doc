@@ -95,7 +95,7 @@
                                 <div style="display:flex; align-items:center; gap:8px;">
                                     @if (!string.IsNullOrWhiteSpace(m.Namespace))
                                     {
-                                        <span class="pill pill-ns">@m.Namespace</span>
+                                        <span class="pill pill-ns" title="@m.Namespace">@NamespaceFormatter.Abbreviate(m.Namespace, 24)</span>
                                     }
                                     <strong style="font-size:13.5px;">@m.Name</strong>
                                 </div>
@@ -118,9 +118,9 @@
                             </div>
 
                             <div style="display:flex; align-items:center; gap:8px; font-size:12px; color:var(--text-secondary); margin-top:2px;">
-                                <code style="color:var(--text-primary);">@(m.SourceType?.QualifiedName ?? "?")</code>
+                                <code style="color:var(--text-primary);" title="@(m.SourceType?.QualifiedName ?? "?")">@(m.SourceType is null ? "?" : NamespaceFormatter.FormatQualifiedAbbreviated(m.SourceType.Namespace, m.SourceType.Name, 20))</code>
                                 <span>→</span>
-                                <code style="color:var(--text-primary);">@(m.TargetType?.QualifiedName ?? "?")</code>
+                                <code style="color:var(--text-primary);" title="@(m.TargetType?.QualifiedName ?? "?")">@(m.TargetType is null ? "?" : NamespaceFormatter.FormatQualifiedAbbreviated(m.TargetType.Namespace, m.TargetType.Name, 20))</code>
                                 <span style="margin-left:auto;">@m.GridPages.Count page(s) · @m.GridPages.Sum(p => p.Links.Count) wire(s)</span>
                             </div>
                         </div>
@@ -139,15 +139,19 @@
                 @foreach (var t in _types)
                 {
                     <div class="list-item" @onclick="@(() => Nav.NavigateTo($"/types/{t.Id}"))">
-                        <div style="display:flex; justify-content:space-between; align-items:center;">
-                            <div>
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                            <div style="display:flex; align-items:center; gap:6px; min-width:0; flex:1;" title="@t.QualifiedName">
+                                @if (t.IsEnum)
+                                {
+                                    <span class="pill pill-Enum">enum</span>
+                                }
+                                <strong style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">@t.Name</strong>
                                 @if (!string.IsNullOrWhiteSpace(t.Namespace))
                                 {
-                                    <span class="pill pill-ns" style="margin-right:6px;">@t.Namespace</span>
+                                    <span class="pill pill-ns" title="@t.Namespace">@NamespaceFormatter.Abbreviate(t.Namespace, 22)</span>
                                 }
-                                <strong>@t.Name</strong>
                             </div>
-                            <span style="font-size:11.5px; color:var(--text-secondary);">@t.Properties.Count prop(s)</span>
+                            <span style="font-size:11.5px; color:var(--text-secondary); flex-shrink:0;">@(t.IsEnum ? $"{t.EnumMembers.Count} val(s)" : $"{t.Properties.Count} prop(s)")</span>
                         </div>
                         @if (!string.IsNullOrWhiteSpace(t.Description))
                         {
@@ -164,16 +168,20 @@
 
 @if (_showBundleImport)
 {
-    <div class="modal-backdrop" @onclick="() => _showBundleImport = false">
+    <div class="modal-backdrop" @onclick="OnBundleBackdropClick">
         <div class="modal-panel" @onclick:stopPropagation="true">
             <div class="modal-header">
                 <span>Import Portable Catalog Bundle (.mapdoc.json)</span>
                 <button type="button" class="btn btn-xs btn-ghost" @onclick="() => _showBundleImport = false">✕</button>
             </div>
             <div class="modal-body">
-                <div>
-                    <label class="field-label">Upload .mapdoc.json file or paste bundle JSON below</label>
-                    <InputFile OnChange="OnBundleFileSelectedAsync" accept=".json" style="margin-bottom:8px;" />
+                <div style="display:flex; flex-direction:column; gap:8px;">
+                    <label class="field-label" style="margin:0;">Upload .mapdoc.json file or paste bundle JSON below</label>
+                    <FileDropZone Accept=".json"
+                                  Multiple="false"
+                                  OnFilesSelected="OnBundleFileSelectedAsync"
+                                  Prompt="Drag &amp; drop a .mapdoc.json bundle here, or click to browse"
+                                  Hint="Accepts portable MapDoc JSON bundle files up to 10 MB" />
                     <textarea class="input mono" rows="10" placeholder='{"format":"MapDoc.CatalogBundle", ...}' @bind="_bundleJsonText"></textarea>
                 </div>
                 @if (!string.IsNullOrWhiteSpace(_bundleMessage))
@@ -253,6 +261,12 @@
         {
             _bundleMessage = $"Failed to read file: {ex.Message}";
         }
+    }
+
+    private void OnBundleBackdropClick()
+    {
+        if (!string.IsNullOrWhiteSpace(_bundleJsonText)) return;
+        _showBundleImport = false;
     }
 
     private async Task ImportBundleAsync()

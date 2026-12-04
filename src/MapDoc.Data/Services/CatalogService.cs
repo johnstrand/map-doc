@@ -564,10 +564,68 @@ public sealed class CatalogService(IDbContextFactory<MapDocDbContext> dbFactory)
         }
     }
 
+    public async Task BulkRenameNamespacesAsync(
+        IReadOnlyList<(Guid TypeId, string NewNamespace)> typeRenames,
+        IReadOnlyList<(Guid MappingId, string NewNamespace)> mappingRenames,
+        CancellationToken ct = default)
+    {
+        if (typeRenames.Count == 0 && mappingRenames.Count == 0)
+        {
+            return;
+        }
+
+        await ExecuteInTransactionAsync(async (db, token) =>
+        {
+            var now = DateTime.UtcNow;
+
+            if (typeRenames.Count > 0)
+            {
+                var renameByTypeId = typeRenames.ToDictionary(x => x.TypeId, x => x.NewNamespace.Trim());
+                var typeIds = renameByTypeId.Keys.ToList();
+                var dbTypes = await db.Types.Where(t => typeIds.Contains(t.Id)).ToListAsync(token);
+                foreach (var t in dbTypes)
+                {
+                    if (renameByTypeId.TryGetValue(t.Id, out var newNs))
+                    {
+                        t.Namespace = newNs;
+                        t.UpdatedAtUtc = now;
+                    }
+                }
+            }
+
+            if (mappingRenames.Count > 0)
+            {
+                var renameByMapId = mappingRenames.ToDictionary(x => x.MappingId, x => x.NewNamespace.Trim());
+                var mapIds = renameByMapId.Keys.ToList();
+                var dbMappings = await db.Mappings.Where(m => mapIds.Contains(m.Id)).ToListAsync(token);
+                foreach (var m in dbMappings)
+                {
+                    if (renameByMapId.TryGetValue(m.Id, out var newNs))
+                    {
+                        m.Namespace = newNs;
+                        m.UpdatedAtUtc = now;
+                    }
+                }
+            }
+
+            await db.SaveChangesAsync(token);
+            return true;
+        }, ct);
+    }
+
     public async Task<DeletionImpact> GetTypeDeletionImpactAsync(Guid typeId, CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var reasons = new List<string>();
+        var reasonSet = new HashSet<string>(StringComparer.Ordinal);
+
+        void AddReason(string reason)
+        {
+            if (reasonSet.Add(reason))
+            {
+                reasons.Add(reason);
+            }
+        }
 
         var usedInMappings = await db.Mappings
             .Where(m => m.SourceTypeId == typeId || m.TargetTypeId == typeId)
@@ -576,7 +634,7 @@ public sealed class CatalogService(IDbContextFactory<MapDocDbContext> dbFactory)
 
         foreach (var mName in usedInMappings)
         {
-            reasons.Add($"Used as Source or Target schema in mapping '{mName}'.");
+            AddReason($"Used as Source or Target schema in mapping '{mName}'.");
         }
 
         var referencedByTypes = await db.Properties
@@ -586,7 +644,27 @@ public sealed class CatalogService(IDbContextFactory<MapDocDbContext> dbFactory)
 
         foreach (var r in referencedByTypes)
         {
-            reasons.Add($"Referenced by property '{r.OwnerName}.{r.PropName}'.");
+            AddReason($"Referenced by property '{r.OwnerName}.{r.PropName}'.");
+        }
+
+        var functoidConfigs = await db.FunctoidInstances
+            .AsNoTracking()
+            .Where(fi => fi.FunctoidDefinition!.PresetKey == "preset.constant")
+            .Select(fi => new
+            {
+                MappingName = fi.GridPage!.Mapping!.Name,
+                PageName = fi.GridPage.Name,
+                fi.ConfigValues
+            })
+            .ToListAsync(ct);
+
+        foreach (var fc in functoidConfigs)
+        {
+            var probe = new MappingFunctoidInstance { ConfigValues = fc.ConfigValues };
+            if (ConstantFunctoidHelper.IsEnumConstant(probe, out var eid, out _) && eid == typeId)
+            {
+                AddReason($"Referenced by Constant functoid in mapping '{fc.MappingName}' (page '{fc.PageName}').");
+            }
         }
 
         return new DeletionImpact(reasons.Count == 0, reasons);

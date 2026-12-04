@@ -139,6 +139,15 @@ public static class ExcelCatalogExporter
         if (srcType is not null) roots.Add(srcType);
         if (tgtType is not null && tgtType.Id != srcType?.Id) roots.Add(tgtType);
 
+        foreach (var fi in mapping.GridPages.SelectMany(p => p.FunctoidInstances))
+        {
+            var constEnum = ConstantFunctoidHelper.ResolveReferencedEnum(fi, typeCatalog);
+            if (constEnum is not null && roots.All(r => r.Id != constEnum.Id))
+            {
+                roots.Add(constEnum);
+            }
+        }
+
         var referencedTypes = CollectTransitiveTypes(roots, typeCatalog);
         var customFunctoids = CollectReferencedCustomFunctoids([mapping], functoidCatalog);
 

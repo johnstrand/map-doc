@@ -31,19 +31,19 @@ else
 
                 @if (!string.IsNullOrWhiteSpace(_mapping.Namespace))
                 {
-                    <span class="pill pill-ns">@_mapping.Namespace</span>
+                    <span class="pill pill-ns" title="@_mapping.Namespace">@NamespaceFormatter.Abbreviate(_mapping.Namespace, 24)</span>
                 }
                 <strong style="font-size:14.5px;">@_mapping.Name</strong>
-                <button type="button" class="btn btn-xs btn-ghost" @onclick="() => _showSettingsModal = true" title="Edit mapping name, namespace, description, or base types">⚙ Settings</button>
+                <button type="button" class="btn btn-xs btn-ghost" @onclick="OpenSettingsModal" title="Edit mapping name, namespace, description, or base types">⚙ Settings</button>
 
                 <span style="color:var(--border-strong);">|</span>
 
-                <a href="/types/@_mapping.SourceTypeId" class="pill pill-Object" title="Open Source Type definition">
-                    @(_sourceType?.QualifiedName ?? "Source")
+                <a href="/types/@_mapping.SourceTypeId" class="pill pill-Object" title="@($"Open Source Type: {_sourceType?.QualifiedName ?? "Source"}")">
+                    @(_sourceType is null ? "Source" : NamespaceFormatter.FormatQualifiedAbbreviated(_sourceType.Namespace, _sourceType.Name, 20))
                 </a>
                 <span style="color:var(--text-muted); font-size:11px;">──▶</span>
-                <a href="/types/@_mapping.TargetTypeId" class="pill pill-Object" title="Open Target Type definition">
-                    @(_targetType?.QualifiedName ?? "Target")
+                <a href="/types/@_mapping.TargetTypeId" class="pill pill-Object" title="@($"Open Target Type: {_targetType?.QualifiedName ?? "Target"}")">
+                    @(_targetType is null ? "Target" : NamespaceFormatter.FormatQualifiedAbbreviated(_targetType.Namespace, _targetType.Name, 20))
                 </a>
             </div>
 
@@ -510,8 +510,11 @@ else
                             <div style="font-size:12px; color:var(--text-secondary);">@(def?.Description)</div>
                             @if (def is not null)
                             {
+                                var resolvedOutput = def.PresetKey == "preset.constant"
+                                    ? ConstantFunctoidHelper.ResolveOutputType(_selectedFunctoid, _typeCatalog).FormatDisplay(_typeNames)
+                                    : def.OutputType.FormatDisplay(_typeNames);
                                 <div style="margin-top:6px; font-size:11.5px;">
-                                    <strong>Output:</strong> <code>@def.OutputType.FormatDisplay(_typeNames)</code>
+                                    <strong>Output:</strong> <code>@resolvedOutput</code>
                                 </div>
                             }
                         </div>
@@ -534,7 +537,139 @@ else
                                    @onchange="OnFunctoidLabelChangedAsync" />
                         </div>
 
-                        @if (def is not null && def.ConfigParams.Count > 0)
+                        @if (def?.PresetKey == "preset.constant")
+                        {
+                            var isEnumConst = ConstantFunctoidHelper.IsEnumConstant(_selectedFunctoid, out var selectedEnumId, out _);
+                            var selectedEnumDef = isEnumConst ? ConstantFunctoidHelper.ResolveReferencedEnum(_selectedFunctoid, _typeCatalog) : null;
+                            var currentConstVal = _selectedFunctoid.ConfigValues.GetValueOrDefault(ConstantFunctoidHelper.KeyValue, string.Empty);
+                            var selectedTypeOption = isEnumConst
+                                ? (selectedEnumId.HasValue ? $"enum:{selectedEnumId.Value:D}" : "enum")
+                                : _selectedFunctoid.ConfigValues.GetValueOrDefault(ConstantFunctoidHelper.KeyType, "string").Trim().ToLowerInvariant();
+                            var enumCatalog = _typeCatalog.Values
+                                .Where(t => t.IsEnum)
+                                .OrderBy(t => t.QualifiedName, StringComparer.OrdinalIgnoreCase)
+                                .ToList();
+
+                            <div class="card" style="padding:10px; display:flex; flex-direction:column; gap:8px;">
+                                <div class="field-label" style="margin:0;">Constant Configuration</div>
+
+                                <div>
+                                    <label style="font-size:11.5px; font-weight:600; display:block; margin-bottom:2px;">Constant Type</label>
+                                    <select class="input input-sm mono"
+                                            value="@selectedTypeOption"
+                                            @onchange="OnConstantTypeSelectionChangedAsync">
+                                        <optgroup label="Scalar Types">
+                                            <option value="string">string</option>
+                                            <option value="int32">int32</option>
+                                            <option value="int64">int64</option>
+                                            <option value="decimal">decimal</option>
+                                            <option value="double">double</option>
+                                            <option value="float">float</option>
+                                            <option value="boolean">boolean</option>
+                                            <option value="uuid">uuid</option>
+                                            <option value="date">date</option>
+                                            <option value="time">time</option>
+                                            <option value="datetime">datetime</option>
+                                            <option value="duration">duration</option>
+                                            <option value="uri">uri</option>
+                                            <option value="email">email</option>
+                                            <option value="base64">base64</option>
+                                            <option value="number">number (generic)</option>
+                                        </optgroup>
+                                        @if (enumCatalog.Count > 0)
+                                        {
+                                            <optgroup label="Catalog Enums">
+                                                @foreach (var enumType in enumCatalog)
+                                                {
+                                                    <option value="@($"enum:{enumType.Id:D}")" title="@enumType.QualifiedName">
+                                                        enum: @NamespaceFormatter.FormatQualifiedAbbreviated(enumType.Namespace, enumType.Name, 20)
+                                                    </option>
+                                                }
+                                            </optgroup>
+                                        }
+                                    </select>
+                                </div>
+
+                                @if (isEnumConst)
+                                {
+                                    @if (selectedEnumDef is null)
+                                    {
+                                        <div style="padding:6px 8px; border-radius:6px; background:var(--err-soft); color:var(--err); font-size:11.5px;">
+                                            Referenced enum no longer exists. Choose another Constant Type above.
+                                        </div>
+                                    }
+                                    else if (selectedEnumDef.EnumMembers.Count == 0)
+                                    {
+                                        <div style="font-size:11.5px; color:var(--text-muted);">
+                                            Enum <code>@selectedEnumDef.Name</code> defines no members yet.
+                                        </div>
+                                    }
+                                    else if (!selectedEnumDef.IsFlagsEnum)
+                                    {
+                                        var matchedMember = selectedEnumDef.EnumMembers.Any(m => string.Equals(m.Name, currentConstVal.Trim(), StringComparison.OrdinalIgnoreCase));
+                                        <div>
+                                            <label style="font-size:11.5px; font-weight:600; display:block; margin-bottom:2px;">Enum Value *</label>
+                                            <select class="input input-sm mono"
+                                                    value="@currentConstVal.Trim()"
+                                                    @onchange="e => OnFunctoidConfigChangedAsync(ConstantFunctoidHelper.KeyValue, e.Value?.ToString() ?? string.Empty)">
+                                                <option value="">-- Select @selectedEnumDef.Name member --</option>
+                                                @if (!string.IsNullOrWhiteSpace(currentConstVal) && !matchedMember)
+                                                {
+                                                    <option value="@currentConstVal.Trim()">@currentConstVal.Trim() (invalid / missing)</option>
+                                                }
+                                                @foreach (var member in selectedEnumDef.EnumMembers)
+                                                {
+                                                    <option value="@member.Name">@member.Name (@member.Value)</option>
+                                                }
+                                            </select>
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        var activeTokens = ConstantFunctoidHelper.ParseFlagOrMemberTokens(currentConstVal, isFlags: true);
+                                        var activeSet = activeTokens.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                                        var knownSet = selectedEnumDef.EnumMembers.Select(m => m.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                                        var unknownTokens = activeTokens.Where(t => !knownSet.Contains(t)).ToList();
+
+                                        <div>
+                                            <label style="font-size:11.5px; font-weight:600; display:block; margin-bottom:4px;">Flag Values *</label>
+                                            <div style="display:flex; flex-direction:column; gap:4px; max-height:160px; overflow-y:auto; padding:6px 8px; border:1px solid var(--border-subtle); border-radius:6px; background:var(--bg-app);">
+                                                @foreach (var member in selectedEnumDef.EnumMembers)
+                                                {
+                                                    var isChecked = activeSet.Contains(member.Name);
+                                                    <label style="display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px; cursor:pointer;">
+                                                        <span style="display:inline-flex; align-items:center; gap:6px;">
+                                                            <input type="checkbox"
+                                                                   checked="@isChecked"
+                                                                   @onchange="e => ToggleConstantFlagAsync(selectedEnumDef, member.Name, (bool)(e.Value ?? false))" />
+                                                            <code class="mono">@member.Name</code>
+                                                        </span>
+                                                        <span class="mono" style="font-size:11px; color:var(--text-muted);">@member.Value</span>
+                                                    </label>
+                                                }
+                                            </div>
+                                            @if (unknownTokens.Count > 0)
+                                            {
+                                                <div style="margin-top:4px; font-size:11px; color:var(--err);">
+                                                    Unknown flag token(s): @string.Join(", ", unknownTokens)
+                                                </div>
+                                            }
+                                        </div>
+                                    }
+                                }
+                                else
+                                {
+                                    <div>
+                                        <label style="font-size:11.5px; font-weight:600; display:block; margin-bottom:2px;">Constant Value *</label>
+                                        <input class="input input-sm mono"
+                                               placeholder="USD"
+                                               value="@currentConstVal"
+                                               @onchange="e => OnFunctoidConfigChangedAsync(ConstantFunctoidHelper.KeyValue, e.Value?.ToString() ?? string.Empty)" />
+                                    </div>
+                                }
+                            </div>
+                        }
+                        else if (def is not null && def.ConfigParams.Count > 0)
                         {
                             <div class="card" style="padding:10px; display:flex; flex-direction:column; gap:8px;">
                                 <div class="field-label" style="margin:0;">Configuration Parameters</div>
@@ -706,33 +841,45 @@ else
 }
 
 <!-- MAPPING SETTINGS MODAL -->
-@if (_showSettingsModal && _mapping is not null)
+@if (_showSettingsModal && _mapping is not null && _settingsDraft is not null)
 {
-    <div class="modal-backdrop" @onclick="() => _showSettingsModal = false">
+    <div class="modal-backdrop" @onclick="CloseSettingsModal">
         <div class="modal-panel" style="max-width:520px;" @onclick:stopPropagation="true">
             <div class="modal-header">
-                <span>Mapping Settings</span>
-                <button type="button" class="btn btn-xs btn-ghost" @onclick="() => _showSettingsModal = false">✕</button>
+                <div style="display:flex; align-items:center; gap:8px;">
+                    <span>Mapping Settings</span>
+                    @if (IsSettingsDirty)
+                    {
+                        <span class="status-pill status-warn">Unsaved</span>
+                    }
+                </div>
+                <button type="button" class="btn btn-xs btn-ghost" @onclick="CloseSettingsModal">✕</button>
             </div>
             <div class="modal-body">
+                @if (!string.IsNullOrWhiteSpace(_settingsError))
+                {
+                    <div style="padding:8px 10px; border-radius:6px; background:var(--err-soft); color:var(--err); font-size:12px;">
+                        @_settingsError
+                    </div>
+                }
                 <div>
                     <label class="field-label">Mapping Name *</label>
-                    <input class="input" @bind="_mapping.Name" />
+                    <input class="input" @bind="_settingsDraft.Name" @bind:event="oninput" />
                 </div>
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
                     <div>
                         <label class="field-label">Namespace</label>
-                        <input class="input" @bind="_mapping.Namespace" />
+                        <input class="input" @bind="_settingsDraft.Namespace" @bind:event="oninput" />
                     </div>
                     <div>
                         <label class="field-label">Tags</label>
-                        <input class="input" @bind="_mapping.Tags" />
+                        <input class="input" @bind="_settingsDraft.Tags" @bind:event="oninput" />
                     </div>
                 </div>
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
                     <div>
                         <label class="field-label">Source Type</label>
-                        <select class="input" @bind="_mapping.SourceTypeId">
+                        <select class="input" @bind="_settingsDraft.SourceTypeId">
                             @foreach (var t in _typeCatalog.Values.OrderBy(x => x.QualifiedName))
                             {
                                 <option value="@t.Id">@t.QualifiedName</option>
@@ -741,7 +888,7 @@ else
                     </div>
                     <div>
                         <label class="field-label">Target Type</label>
-                        <select class="input" @bind="_mapping.TargetTypeId">
+                        <select class="input" @bind="_settingsDraft.TargetTypeId">
                             @foreach (var t in _typeCatalog.Values.OrderBy(x => x.QualifiedName))
                             {
                                 <option value="@t.Id">@t.QualifiedName</option>
@@ -751,16 +898,24 @@ else
                 </div>
                 <div>
                     <label class="field-label">Description</label>
-                    <textarea class="input" rows="3" @bind="_mapping.Description"></textarea>
+                    <textarea class="input" rows="3" @bind="_settingsDraft.Description" @bind:event="oninput"></textarea>
                 </div>
             </div>
             <div class="modal-footer">
-                <button type="button" class="btn" @onclick="() => _showSettingsModal = false">Close</button>
+                <button type="button" class="btn" @onclick="CloseSettingsModal">@(IsSettingsDirty ? "Discard" : "Close")</button>
                 <button type="button" class="btn btn-primary" @onclick="SaveSettingsAsync">Save Changes</button>
             </div>
         </div>
     </div>
 }
+
+<NavigationLock ConfirmExternalNavigation="@(_showSettingsModal && IsSettingsDirty)" OnBeforeInternalNavigation="OnBeforeSettingsNavigation" />
+
+<UnsavedChangesModal IsOpen="_showSettingsUnsavedModal"
+                     ContextLabel="@($"Mapping Settings for '{_mapping?.QualifiedName ?? "Mapping"}'")"
+                     OnSaveAndContinue="SaveSettingsAndContinueAsync"
+                     OnDiscard="DiscardSettingsAndContinueAsync"
+                     OnStay="StayOnSettingsPrompt" />
 
 <!-- EXPORT SPECIFICATION MODAL -->
 @if (_showExportModal && _mapping is not null)
@@ -837,9 +992,19 @@ else
 
     // Modals
     private bool _showSettingsModal;
+    private MappingSettingsDraft? _settingsDraft;
+    private string? _settingsError;
+    private bool _showSettingsUnsavedModal;
+    private bool _suppressSettingsNavLock;
+    private string? _pendingSettingsNavTarget;
     private bool _showExportModal;
     private string _exportedMarkdown = string.Empty;
     private string _copyBtnLabel = "Copy Markdown";
+
+    private bool IsSettingsDirty => _showSettingsModal &&
+                                    _settingsDraft is not null &&
+                                    _mapping is not null &&
+                                    !DirtyStateComparer.AreMappingSettingsEqual(_settingsDraft, _mapping);
 
     public sealed record WirePreviewDto(string Severity, string Message);
 
@@ -988,7 +1153,22 @@ else
         }
 
         _activePage.Links.Add(newLink);
-        SelectLink(newLink);
+
+        bool autoPreselectedEnum = false;
+        if (newLink.SourceFunctoidInstanceId is Guid srcFuncId && !string.IsNullOrWhiteSpace(newLink.TargetPropertyPath))
+        {
+            var srcInst = _activePage.FunctoidInstances.FirstOrDefault(f => f.Id == srcFuncId);
+            if (srcInst is not null && TryAutoPreselectConstantEnum(srcInst, newLink.TargetPropertyPath))
+            {
+                autoPreselectedEnum = true;
+                SelectFunctoidInstance(srcInst);
+            }
+        }
+
+        if (!autoPreselectedEnum)
+        {
+            SelectLink(newLink);
+        }
         await PersistAndRefreshAsync();
     }
 
@@ -1097,6 +1277,8 @@ else
         _activePage.Links.Add(linkIn);
         _activePage.Links.Add(linkOut);
 
+        TryAutoPreselectConstantEnum(inst, linkOut.TargetPropertyPath);
+
         SelectFunctoidInstance(inst);
         await PersistAndRefreshAsync();
     }
@@ -1170,6 +1352,81 @@ else
         await PersistAndRefreshAsync(revalidate: true);
     }
 
+    private async Task OnConstantTypeSelectionChangedAsync(ChangeEventArgs e)
+    {
+        if (_selectedFunctoid is null) return;
+        var val = e.Value?.ToString()?.Trim() ?? "string";
+
+        if (val.StartsWith("enum:", StringComparison.OrdinalIgnoreCase) &&
+            Guid.TryParse(val["enum:".Length..], out var enumId))
+        {
+            _selectedFunctoid.ConfigValues[ConstantFunctoidHelper.KeyType] = "enum";
+            _selectedFunctoid.ConfigValues[ConstantFunctoidHelper.KeyEnumTypeId] = enumId.ToString("D");
+
+            if (_typeCatalog.TryGetValue(enumId, out var enumDef) && enumDef.IsEnum)
+            {
+                var (isValid, _) = ConstantFunctoidHelper.ValidateEnumConstant(_selectedFunctoid, _typeCatalog);
+                var curVal = _selectedFunctoid.ConfigValues.GetValueOrDefault(ConstantFunctoidHelper.KeyValue, string.Empty);
+                if (string.IsNullOrWhiteSpace(curVal) || !isValid)
+                {
+                    _selectedFunctoid.ConfigValues[ConstantFunctoidHelper.KeyValue] = enumDef.EnumMembers.FirstOrDefault()?.Name ?? string.Empty;
+                }
+            }
+        }
+        else
+        {
+            _selectedFunctoid.ConfigValues[ConstantFunctoidHelper.KeyType] = val;
+            _selectedFunctoid.ConfigValues.Remove(ConstantFunctoidHelper.KeyEnumTypeId);
+        }
+
+        await PersistAndRefreshAsync(revalidate: true);
+    }
+
+    private async Task ToggleConstantFlagAsync(TypeDefinition enumDef, string memberName, bool isChecked)
+    {
+        if (_selectedFunctoid is null) return;
+        var curVal = _selectedFunctoid.ConfigValues.GetValueOrDefault(ConstantFunctoidHelper.KeyValue, string.Empty);
+        var set = ConstantFunctoidHelper.ParseFlagOrMemberTokens(curVal, isFlags: true)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        if (isChecked) set.Add(memberName);
+        else set.Remove(memberName);
+
+        var ordered = enumDef.EnumMembers
+            .Where(m => set.Contains(m.Name))
+            .Select(m => m.Name)
+            .ToList();
+
+        _selectedFunctoid.ConfigValues[ConstantFunctoidHelper.KeyValue] = string.Join(", ", ordered);
+        await PersistAndRefreshAsync(revalidate: true);
+    }
+
+    private bool TryAutoPreselectConstantEnum(MappingFunctoidInstance inst, string? targetPropertyPath)
+    {
+        if (ResolveFunctoidDef(inst)?.PresetKey != "preset.constant") return false;
+        if (ConstantFunctoidHelper.IsEnumConstant(inst, out _, out _)) return false;
+        if (!string.IsNullOrWhiteSpace(inst.ConfigValues.GetValueOrDefault(ConstantFunctoidHelper.KeyValue))) return false;
+
+        var curType = inst.ConfigValues.GetValueOrDefault(ConstantFunctoidHelper.KeyType, "string").Trim();
+        if (!string.IsNullOrEmpty(curType) && !string.Equals(curType, "string", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(targetPropertyPath)) return false;
+        var resolved = PropertyPathResolver.Resolve(_targetType, targetPropertyPath, _typeCatalog);
+        if (resolved is { IsValid: true, Type: { BaseKind: BaseTypeKind.Enum, EnumTypeId: Guid eid } } &&
+            _typeCatalog.TryGetValue(eid, out var enumDef) &&
+            enumDef.IsEnum)
+        {
+            inst.ConfigValues[ConstantFunctoidHelper.KeyType] = "enum";
+            inst.ConfigValues[ConstantFunctoidHelper.KeyEnumTypeId] = eid.ToString("D");
+            return true;
+        }
+
+        return false;
+    }
+
     private async Task DeleteSelectedLinkAsync()
     {
         if (_activePage is null || _selectedLink is null) return;
@@ -1237,14 +1494,110 @@ else
         await PersistAndRefreshAsync();
     }
 
-    private async Task SaveSettingsAsync()
+    private void OpenSettingsModal()
     {
         if (_mapping is null) return;
+        _settingsError = null;
+        _settingsDraft = MappingSettingsDraft.FromMapping(_mapping);
+        _showSettingsModal = true;
+    }
+
+    private void CloseSettingsModal()
+    {
+        if (IsSettingsDirty)
+        {
+            _pendingSettingsNavTarget = null;
+            _showSettingsUnsavedModal = true;
+            return;
+        }
+
+        _showSettingsModal = false;
+        _settingsDraft = null;
+        _settingsError = null;
+    }
+
+    private async Task SaveSettingsAsync() => await TrySaveSettingsAsync();
+
+    private async Task<bool> TrySaveSettingsAsync()
+    {
+        if (_mapping is null || _settingsDraft is null) return false;
+        if (string.IsNullOrWhiteSpace(_settingsDraft.Name))
+        {
+            _settingsError = "Mapping Name is required.";
+            return false;
+        }
+
+        _mapping.Name = _settingsDraft.Name.Trim();
+        _mapping.Namespace = _settingsDraft.Namespace.Trim();
+        _mapping.Tags = _settingsDraft.Tags.Trim();
+        _mapping.Description = _settingsDraft.Description.Trim();
+        _mapping.SourceTypeId = _settingsDraft.SourceTypeId;
+        _mapping.TargetTypeId = _settingsDraft.TargetTypeId;
+
         _typeCatalog.TryGetValue(_mapping.SourceTypeId, out _sourceType);
         _typeCatalog.TryGetValue(_mapping.TargetTypeId, out _targetType);
+        _settingsError = null;
+        _settingsDraft = null;
         _showSettingsModal = false;
         RebuildTrees();
         await PersistAndRefreshAsync();
+        return true;
+    }
+
+    private void OnBeforeSettingsNavigation(LocationChangingContext ctx)
+    {
+        if (_suppressSettingsNavLock)
+        {
+            _suppressSettingsNavLock = false;
+            return;
+        }
+
+        if (!_showSettingsModal || !IsSettingsDirty) return;
+
+        ctx.PreventNavigation();
+        _pendingSettingsNavTarget = ctx.TargetLocation;
+        _showSettingsUnsavedModal = true;
+        StateHasChanged();
+    }
+
+    private async Task SaveSettingsAndContinueAsync()
+    {
+        var saved = await TrySaveSettingsAsync();
+        _showSettingsUnsavedModal = false;
+        if (!saved)
+        {
+            _pendingSettingsNavTarget = null;
+            return;
+        }
+
+        var target = _pendingSettingsNavTarget;
+        _pendingSettingsNavTarget = null;
+        if (!string.IsNullOrEmpty(target))
+        {
+            _suppressSettingsNavLock = true;
+            Nav.NavigateTo(target);
+        }
+    }
+
+    private void DiscardSettingsAndContinueAsync()
+    {
+        _showSettingsUnsavedModal = false;
+        _showSettingsModal = false;
+        _settingsDraft = null;
+        _settingsError = null;
+        var target = _pendingSettingsNavTarget;
+        _pendingSettingsNavTarget = null;
+        if (!string.IsNullOrEmpty(target))
+        {
+            _suppressSettingsNavLock = true;
+            Nav.NavigateTo(target);
+        }
+    }
+
+    private void StayOnSettingsPrompt()
+    {
+        _showSettingsUnsavedModal = false;
+        _pendingSettingsNavTarget = null;
     }
 
     private void OpenExportModal()
@@ -1574,8 +1927,14 @@ else
         return "?";
     }
 
-    private static string FormatConfigInlinePreview(MappingFunctoidInstance inst)
+    private string FormatConfigInlinePreview(MappingFunctoidInstance inst)
     {
+        if (ResolveFunctoidDef(inst)?.PresetKey == "preset.constant" &&
+            ConstantFunctoidHelper.IsEnumConstant(inst, out _, out _))
+        {
+            return ConstantFunctoidHelper.FormatInlineSummary(inst, _typeCatalog);
+        }
+
         var nonEmpty = inst.ConfigValues.Where(kv => !string.IsNullOrWhiteSpace(kv.Value)).ToList();
         if (nonEmpty.Count == 0) return string.Empty;
         return string.Join(", ", nonEmpty.Select(kv => $"{kv.Key}: \"{kv.Value}\""));

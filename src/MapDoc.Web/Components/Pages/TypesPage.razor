@@ -6,13 +6,15 @@
 
 <PageTitle>Types — MapDoc</PageTitle>
 
+<NavigationLock ConfirmExternalNavigation="@IsTypeDirty" OnBeforeInternalNavigation="OnBeforeInternalNavigation" />
+
 <div class="workbench-split">
     <!-- LEFT SIDEBAR -->
     <aside class="workbench-sidebar">
         <div class="workbench-sidebar-header">
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
-                <button type="button" class="btn btn-primary btn-sm" @onclick="CreateNewType">+ New Type</button>
-                <button type="button" class="btn btn-sm" @onclick="CreateNewEnum">+ New Enum</button>
+                <button type="button" class="btn btn-primary btn-sm" @onclick="RequestCreateNewTypeAsync">+ New Type</button>
+                <button type="button" class="btn btn-sm" @onclick="RequestCreateNewEnumAsync">+ New Enum</button>
                 <button type="button" class="btn btn-sm" @onclick="OpenImportModal" title="Derive Types from JSON, C#, TypeScript, SQL, Python, Go, XML, GraphQL, Java, or Protobuf">Import Code</button>
                 <button type="button" class="btn btn-sm" @onclick="OpenBinaryImportModal" title="Inspect and import types & enums from .NET assemblies (.dll, .exe, .nupkg, .zip)">Import .NET</button>
                 <button type="button" class="btn btn-sm" @onclick="() => _showExcelImportModal = true" title="Import types & enums from an Excel (.xlsx) workbook">Import Excel</button>
@@ -21,16 +23,22 @@
 
             <input class="input input-sm" placeholder="Search types, namespaces, tags..." @bind="_search" @bind:event="oninput" />
 
-            @if (_namespaces.Count > 0)
-            {
-                <div style="display:flex; gap:4px; flex-wrap:wrap;">
-                    <button type="button" class="btn btn-xs @(_selectedNamespace == "" ? "btn-primary" : "")" @onclick='() => _selectedNamespace = ""'>All</button>
+            <div style="display:flex; gap:6px; align-items:center;">
+                <select class="input input-sm" style="flex:1; min-width:0;" @bind="_selectedNamespace" title="Filter catalog by namespace">
+                    <option value="">All namespaces (@_allTypes.Count)</option>
                     @foreach (var ns in _namespaces)
                     {
-                        <button type="button" class="btn btn-xs @(_selectedNamespace == ns ? "btn-primary" : "")" @onclick="() => _selectedNamespace = ns">@ns</button>
+                        var nsCount = _allTypes.Count(t => string.Equals(t.Namespace, ns, StringComparison.OrdinalIgnoreCase));
+                        <option value="@ns" title="@ns">@NamespaceFormatter.Abbreviate(ns, 26) (@nsCount)</option>
                     }
-                </div>
-            }
+                </select>
+                <button type="button"
+                        class="btn btn-xs"
+                        @onclick="() => _showBulkNamespaceModal = true"
+                        title="Bulk rename or strip namespace prefixes across types, enums, and mappings">
+                    Rename…
+                </button>
+            </div>
         </div>
 
         <div class="workbench-list">
@@ -38,19 +46,21 @@
             {
                 <div class="list-item @(_editingType?.Id == t.Id ? "selected" : "")" @onclick="() => SelectType(t)">
                     <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-                        <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
-                            @if (!string.IsNullOrWhiteSpace(t.Namespace))
-                            {
-                                <span class="pill pill-ns" style="margin-right:5px;">@t.Namespace</span>
-                            }
+                        <div style="display:flex; align-items:center; gap:5px; min-width:0; flex:1;" title="@t.QualifiedName">
                             @if (t.IsEnum)
                             {
-                                <span class="pill pill-Enum" style="margin-right:5px;">enum</span>
+                                <span class="pill pill-Enum">enum</span>
                             }
-                            <strong>@t.Name</strong>
+                            <strong style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">@t.Name</strong>
                         </div>
-                        <span style="font-size:11px; color:var(--text-muted);">@(t.IsEnum ? t.EnumMembers.Count : t.Properties.Count)</span>
+                        <span style="font-size:11px; color:var(--text-muted); flex-shrink:0;">@(t.IsEnum ? t.EnumMembers.Count : t.Properties.Count)</span>
                     </div>
+                    @if (!string.IsNullOrWhiteSpace(t.Namespace) && !string.Equals(_selectedNamespace, t.Namespace, StringComparison.OrdinalIgnoreCase))
+                    {
+                        <div class="mono" style="font-size:11px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="@t.Namespace">
+                            @NamespaceFormatter.Abbreviate(t.Namespace, 34)
+                        </div>
+                    }
                     @if (!string.IsNullOrWhiteSpace(t.Description))
                     {
                         <div style="font-size:11.5px; color:var(--text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
@@ -72,8 +82,8 @@
                     Define scalar properties with rich subtypes, nested arrays, and complex or self-referential object references.
                 </p>
                 <div style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap;">
-                    <button type="button" class="btn btn-primary" @onclick="CreateNewType">+ Create Type</button>
-                    <button type="button" class="btn" @onclick="CreateNewEnum">+ Create Enum</button>
+                    <button type="button" class="btn btn-primary" @onclick="RequestCreateNewTypeAsync">+ Create Type</button>
+                    <button type="button" class="btn" @onclick="RequestCreateNewEnumAsync">+ Create Enum</button>
                     <button type="button" class="btn" @onclick="OpenImportModal">Import from Code / Schema</button>
                     <button type="button" class="btn" @onclick="OpenBinaryImportModal">Import .NET Binary</button>
                     <button type="button" class="btn" @onclick="() => _showExcelImportModal = true">Import Excel (.xlsx)</button>
@@ -85,22 +95,34 @@
             <div style="max-width:1020px;">
                 <!-- Header Actions -->
                 <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:16px; flex-wrap:wrap;">
-                    <div style="display:flex; align-items:center; gap:10px;">
+                    <div style="display:flex; align-items:center; gap:10px; min-width:0; flex-wrap:wrap;">
                         @if (_editingType.IsEnum)
                         {
                             <span class="pill pill-Enum">Enum@(_editingType.IsFlagsEnum ? " [Flags]" : "")</span>
                         }
-                        <h1 style="margin:0; font-size:20px;">@(string.IsNullOrWhiteSpace(_editingType.Name) ? "Untitled Type" : _editingType.QualifiedName)</h1>
-                        @if (_isNew)
+                        <h1 style="margin:0; font-size:20px;" title="@_editingType.QualifiedName">
+                            @(string.IsNullOrWhiteSpace(_editingType.Name) ? "Untitled Type" : NamespaceFormatter.FormatQualifiedAbbreviated(_editingType.Namespace, _editingType.Name, 30))
+                        </h1>
+                        @if (IsTypeDirty)
                         {
-                            <span class="pill pill-ns">unsaved draft</span>
+                            <span class="status-pill status-warn">Unsaved</span>
+                        }
+                        else if (_isNew)
+                        {
+                            <span class="pill pill-ns">new draft</span>
                         }
                     </div>
 
-                    <div style="display:flex; gap:8px;">
+                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
                         <button type="button" class="btn btn-sm" @onclick="() => _showSchemaPreview = !_showSchemaPreview">
                             @(_showSchemaPreview ? "Hide JSON Schema" : "JSON Schema Preview")
                         </button>
+                        @if (IsTypeDirty || _isNew)
+                        {
+                            <button type="button" class="btn btn-sm" @onclick="DiscardTypeChangesAsync">
+                                @(IsTypeDirty ? "Discard" : "Cancel")
+                            </button>
+                        }
                         @if (!_isNew)
                         {
                             <a class="btn btn-sm" href="/api/export/types/@_editingType.Id/xlsx" target="_blank" title="Export this type (and its referenced dependencies) to Excel">Export .xlsx</a>
@@ -126,16 +148,16 @@
                         </div>
                         <div>
                             <label class="field-label">Namespace / Domain</label>
-                            <input class="input" placeholder="e.g. CRM, ERP, Billing" @bind="_editingType.Namespace" />
+                            <input class="input" placeholder="e.g. CRM, ERP, Billing" @bind="_editingType.Namespace" @bind:event="oninput" />
                         </div>
                         <div>
                             <label class="field-label">Tags</label>
-                            <input class="input" placeholder="comma,separated,tags" @bind="_editingType.Tags" />
+                            <input class="input" placeholder="comma,separated,tags" @bind="_editingType.Tags" @bind:event="oninput" />
                         </div>
                     </div>
                     <div>
                         <label class="field-label">Description</label>
-                        <textarea class="input" rows="2" placeholder="Document what this data structure represents..." @bind="_editingType.Description"></textarea>
+                        <textarea class="input" rows="2" placeholder="Document what this data structure represents..." @bind="_editingType.Description" @bind:event="oninput"></textarea>
                     </div>
                     @if (_editingType.IsEnum)
                     {
@@ -183,15 +205,15 @@
                                 <div style="display:grid; grid-template-columns: 1.3fr 0.7fr 1.6fr auto; gap:10px; align-items:end;">
                                     <div>
                                         <label class="field-label">Member Name</label>
-                                        <input class="input input-sm mono" placeholder="MemberName" @bind="member.Name" />
+                                        <input class="input input-sm mono" placeholder="MemberName" @bind="member.Name" @bind:event="oninput" />
                                     </div>
                                     <div>
                                         <label class="field-label">Numeric Value</label>
-                                        <input type="number" class="input input-sm mono" @bind="member.Value" />
+                                        <input type="number" class="input input-sm mono" @bind="member.Value" @bind:event="oninput" />
                                     </div>
                                     <div>
                                         <label class="field-label">Description</label>
-                                        <input class="input input-sm" placeholder="Optional member description..." @bind="member.Description" />
+                                        <input class="input input-sm" placeholder="Optional member description..." @bind="member.Description" @bind:event="oninput" />
                                     </div>
                                     <div style="display:flex; gap:4px;">
                                         <button type="button" class="btn btn-xs" disabled="@(idx == 0)" @onclick="() => MoveEnumMember(idx, -1)" title="Move up">↑</button>
@@ -232,7 +254,7 @@
                                 <div class="prop-grid">
                                     <div>
                                         <label class="field-label">Property Name</label>
-                                        <input class="input input-sm mono" placeholder="propertyName" @bind="prop.Name" />
+                                        <input class="input input-sm mono" placeholder="propertyName" @bind="prop.Name" @bind:event="oninput" />
                                     </div>
 
                                     <div>
@@ -266,7 +288,7 @@
                                 </div>
 
                                 <div style="margin-top:8px;">
-                                    <input class="input input-sm" placeholder="Property description / business rules..." @bind="prop.Description" />
+                                    <input class="input input-sm" placeholder="Property description / business rules..." @bind="prop.Description" @bind:event="oninput" />
                                 </div>
                             </div>
                         }
@@ -285,7 +307,7 @@
 <!-- QUICK-CREATE REFERENCED TYPE MODAL -->
 @if (_quickCreateTargetDescriptor is not null)
 {
-    <div class="modal-backdrop" @onclick="() => _quickCreateTargetDescriptor = null">
+    <div class="modal-backdrop" @onclick="OnQuickCreateBackdropClick">
         <div class="modal-panel" style="max-width:460px;" @onclick:stopPropagation="true">
             <div class="modal-header">
                 <span>Quick-Create Referenced Type</span>
@@ -347,7 +369,7 @@
     var placeholderText = currentLangInfo?.Placeholder
         ?? "Paste JSON, JSON Schema, C#, TypeScript, SQL DDL, Python, Go, XML/XSD, GraphQL, Java, or Protobuf...";
 
-    <div class="modal-backdrop" @onclick="CloseImportModal">
+    <div class="modal-backdrop" @onclick="OnCodeImportBackdropClick">
         <div class="modal-panel" style="max-width:920px;" @onclick:stopPropagation="true">
             <div class="modal-header">
                 <span>Create Types from Pasted Code / Schema</span>
@@ -497,7 +519,7 @@
         ? _binarySelectionResult.TypesToCreate.Count + _binarySelectionResult.TypesToUpdate.Count
         : 0;
 
-    <div class="modal-backdrop" @onclick="CloseBinaryImportModal">
+    <div class="modal-backdrop" @onclick="OnBinaryModalBackdropClick">
         <div class="modal-panel" style="max-width:980px;" @onclick:stopPropagation="true">
             <div class="modal-header">
                 <span>Import Types from .NET Assembly / Package</span>
@@ -506,11 +528,33 @@
             <div class="modal-body">
                 <div>
                     <label class="field-label">Upload .NET Assemblies (.dll, .exe), XML Docs (.xml), or Packages (.nupkg, .zip)</label>
-                    <InputFile OnChange="OnBinaryFilesSelectedAsync" multiple accept=".dll,.exe,.xml,.zip,.nupkg" disabled="@busyBinary" />
-                    <div style="font-size:11.5px; color:var(--text-muted); margin-top:4px;">
-                        Reads raw .NET metadata without executing code. Missing referenced assemblies never block inspection — dependent types across uploaded binaries and matching catalog types resolve automatically.
-                    </div>
+                    <FileDropZone Multiple="true"
+                                  Accept=".dll,.exe,.xml,.zip,.nupkg"
+                                  Disabled="@busyBinary"
+                                  OnFilesSelected="OnBinaryFilesSelectedAsync"
+                                  Prompt="Drag &amp; drop .dll, .exe, .xml, .nupkg, or .zip files here (or click to browse)"
+                                  Hint="Reads raw .NET metadata without executing code. Drop additional files anytime to merge companion .xml docs or referenced assemblies." />
                 </div>
+
+                @if (_uploadedBinaryFiles.Count > 0)
+                {
+                    <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                        <span style="font-size:11.5px; color:var(--text-secondary);">Loaded files (@_uploadedBinaryFiles.Count):</span>
+                        @foreach (var uf in _uploadedBinaryFiles)
+                        {
+                            <span class="pill" style="display:inline-flex; align-items:center; gap:5px;" title="@($"{uf.FileName} ({uf.Content.Length:N0} bytes)")">
+                                <span>@uf.FileName</span>
+                                <button type="button"
+                                        class="btn btn-xs btn-ghost"
+                                        style="padding:0 3px; line-height:1;"
+                                        disabled="@busyBinary"
+                                        @onclick="() => RemoveBinaryUploadedFile(uf.FileName)"
+                                        title="Remove file">✕</button>
+                            </span>
+                        }
+                        <button type="button" class="btn btn-xs btn-ghost" disabled="@busyBinary" @onclick="ClearAllBinaryUploadedFiles">Clear All</button>
+                    </div>
+                }
 
                 @if (_isLoadingBinaryFiles)
                 {
@@ -551,7 +595,7 @@
                     }
 
                     <!-- Options Bar -->
-                    <div class="card" style="padding:10px 12px; display:flex; gap:14px; flex-wrap:wrap; align-items:center; justify-content:space-between;">
+                    <div class="card" style="padding:10px 12px; display:flex; flex-direction:column; gap:8px;">
                         <div style="display:flex; gap:14px; flex-wrap:wrap; align-items:center;">
                             <label style="display:inline-flex; align-items:center; gap:5px; font-size:12px; cursor:pointer;">
                                 <input type="checkbox" checked="@_binaryOptions.IncludeInternalTypes" disabled="@busyBinary" @onchange="OnBinaryIncludeInternalChanged" />
@@ -570,8 +614,23 @@
                                 <span>Update existing catalog types in-place</span>
                             </label>
                         </div>
-                        <div style="min-width:210px;">
-                            <input class="input input-sm" placeholder="Namespace override (optional)" value="@_binaryOptions.TargetNamespace" disabled="@busyBinary" @oninput="OnBinaryTargetNamespaceChanged" />
+
+                        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
+                            <input class="input input-sm"
+                                   placeholder="Replace prefix (e.g. Acme.Contracts)"
+                                   value="@_binaryOptions.NamespacePrefixFrom"
+                                   disabled="@(busyBinary || !string.IsNullOrWhiteSpace(_binaryOptions.TargetNamespace))"
+                                   @oninput="OnBinaryPrefixFromChanged" />
+                            <input class="input input-sm"
+                                   placeholder="With prefix (empty to strip)"
+                                   value="@_binaryOptions.NamespacePrefixTo"
+                                   disabled="@(busyBinary || !string.IsNullOrWhiteSpace(_binaryOptions.TargetNamespace))"
+                                   @oninput="OnBinaryPrefixToChanged" />
+                            <input class="input input-sm"
+                                   placeholder="Flat namespace override (optional)"
+                                   value="@_binaryOptions.TargetNamespace"
+                                   disabled="@busyBinary"
+                                   @oninput="OnBinaryTargetNamespaceChanged" />
                         </div>
                     </div>
 
@@ -581,11 +640,11 @@
                         <div style="display:flex; flex-direction:column; gap:8px; min-height:0; border:1px solid var(--border-subtle); border-radius:6px; padding:10px; background:var(--bg-app);">
                             <div style="display:flex; gap:6px;">
                                 <input class="input input-sm" style="flex:1;" placeholder="Search types or namespaces..." @bind="_binarySearch" @bind:event="oninput" />
-                                <select class="input input-sm" style="max-width:160px;" @bind="_binaryNsFilter">
+                                <select class="input input-sm" style="max-width:170px;" @bind="_binaryNsFilter">
                                     <option value="">All namespaces</option>
                                     @foreach (var ns in _binaryNamespaces)
                                     {
-                                        <option value="@ns">@ns</option>
+                                        <option value="@ns" title="@ns">@NamespaceFormatter.Abbreviate(ns, 24)</option>
                                     }
                                 </select>
                             </div>
@@ -609,39 +668,46 @@
                                     {
                                         var isChecked = _selectedBinaryKeys.Contains(dt.Key);
                                         var isAutoIncluded = !isChecked && autoIncludedKeys.Contains(dt.Key);
-                                        var effectiveNs = string.IsNullOrWhiteSpace(_binaryOptions.TargetNamespace) ? dt.Namespace : _binaryOptions.TargetNamespace.Trim();
+                                        var effectiveNs = _binaryOptions.ResolveEffectiveNamespace(dt.Namespace);
+                                        var nsChanged = !string.Equals(effectiveNs, dt.Namespace, StringComparison.Ordinal);
                                         var existsInCatalog = existingCatalogSet.Contains((effectiveNs, dt.Name, dt.Kind));
 
-                                        <label style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 8px; border-radius:6px; border:1px solid @(isChecked ? "var(--accent)" : "var(--border-subtle)"); background:var(--bg-surface); cursor:pointer;">
-                                            <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
-                                                <input type="checkbox" checked="@isChecked" disabled="@busyBinary" @onchange="e => ToggleBinaryTypeSelection(dt.Key, (bool)(e.Value ?? false))" />
-                                                <div style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
-                                                    @if (!string.IsNullOrWhiteSpace(dt.Namespace))
-                                                    {
-                                                        <span class="pill pill-ns" style="margin-right:4px;">@dt.Namespace</span>
-                                                    }
+                                        <label style="display:flex; flex-direction:column; gap:3px; padding:6px 8px; border-radius:6px; border:1px solid @(isChecked ? "var(--accent)" : "var(--border-subtle)"); background:var(--bg-surface); cursor:pointer;">
+                                            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                                                <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;" title="@dt.QualifiedName">
+                                                    <input type="checkbox" checked="@isChecked" disabled="@busyBinary" @onchange="e => ToggleBinaryTypeSelection(dt.Key, (bool)(e.Value ?? false))" />
+                                                    <strong style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">@dt.Name</strong>
+                                                </div>
+                                                <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
                                                     @if (dt.Kind == TypeDefinitionKind.Enum)
                                                     {
-                                                        <span class="pill pill-Enum" style="margin-right:4px;">enum</span>
+                                                        <span class="pill pill-Enum">enum</span>
                                                     }
                                                     @if (!dt.IsPublic)
                                                     {
-                                                        <span class="pill" style="margin-right:4px;">internal</span>
+                                                        <span class="pill">internal</span>
                                                     }
-                                                    <strong>@dt.Name</strong>
+                                                    @if (isAutoIncluded)
+                                                    {
+                                                        <span class="pill pill-Object">auto-included</span>
+                                                    }
+                                                    @if (existsInCatalog)
+                                                    {
+                                                        <span class="pill">in catalog</span>
+                                                    }
+                                                    <span style="font-size:11px; color:var(--text-muted);">@dt.MemberCount</span>
                                                 </div>
                                             </div>
-                                            <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
-                                                @if (isAutoIncluded)
-                                                {
-                                                    <span class="pill pill-Object">auto-included</span>
-                                                }
-                                                @if (existsInCatalog)
-                                                {
-                                                    <span class="pill">in catalog</span>
-                                                }
-                                                <span style="font-size:11px; color:var(--text-muted);">@dt.MemberCount</span>
-                                            </div>
+                                            @if (!string.IsNullOrWhiteSpace(dt.Namespace) || nsChanged)
+                                            {
+                                                <div class="mono" style="padding-left:22px; font-size:10.5px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="@(nsChanged ? $"{dt.Namespace} → {(string.IsNullOrEmpty(effectiveNs) ? "(root)" : effectiveNs)}" : dt.Namespace)">
+                                                    @(string.IsNullOrWhiteSpace(dt.Namespace) ? "(root)" : NamespaceFormatter.Abbreviate(dt.Namespace, 32))
+                                                    @if (nsChanged)
+                                                    {
+                                                        <span> → @(string.IsNullOrEmpty(effectiveNs) ? "(root)" : NamespaceFormatter.Abbreviate(effectiveNs, 22))</span>
+                                                    }
+                                                </div>
+                                            }
                                         </label>
                                     }
                                 }
@@ -730,6 +796,18 @@
                   OnClose="() => _showExcelImportModal = false"
                   OnImported="OnExcelImportedAsync" />
 
+<BulkNamespaceRenameModal IsOpen="_showBulkNamespaceModal"
+                          InitialSourceNamespace="@_selectedNamespace"
+                          OnClose="() => _showBulkNamespaceModal = false"
+                          OnRenamed="OnBulkNamespaceRenamedAsync" />
+
+<UnsavedChangesModal IsOpen="_showUnsavedModal"
+                     ContextLabel="@($"'{(string.IsNullOrWhiteSpace(_editingType?.Name) ? "Untitled Type" : _editingType!.QualifiedName)}'")"
+                     IsSaving="_isSavingBeforeLeave"
+                     OnSaveAndContinue="SaveAndContinueDirtyAsync"
+                     OnDiscard="DiscardAndContinueDirtyAsync"
+                     OnStay="StayAfterDirtyPrompt" />
+
 @code {
     [Parameter] public Guid? TypeId { get; set; }
 
@@ -739,12 +817,25 @@
     private string _selectedNamespace = string.Empty;
 
     private TypeDefinition? _editingType;
+    private TypeDefinition? _cleanTypeSnapshot;
+    private Guid? _loadedRouteTypeId;
+    private Guid? _previousSelectedTypeId;
     private bool _isNew;
     private bool _showSchemaPreview;
     private bool _showDeleteConfirmModal;
     private bool _isDeletingType;
     private string? _statusBanner;
     private bool _isErrorBanner;
+    private bool _showBulkNamespaceModal;
+
+    // Dirty navigation protection state
+    private bool _showUnsavedModal;
+    private bool _isSavingBeforeLeave;
+    private bool _suppressNavLock;
+    private Func<Task>? _pendingDirtyAction;
+
+    private bool IsTypeDirty => _editingType is not null &&
+                                !DirtyStateComparer.AreTypesEqual(_editingType, _cleanTypeSnapshot);
 
     // Quick-create modal state
     private TypeDescriptor? _quickCreateTargetDescriptor;
@@ -782,6 +873,7 @@
     private bool _isLoadingBinaryFiles;
     private bool _isImportingBinary;
     private string? _binaryLoadError;
+    private List<DotNetUploadedFile> _uploadedBinaryFiles = [];
     private DotNetAssemblyWorkspace? _binaryWorkspace;
     private DotNetImportOptions _binaryOptions = new();
     private List<DotNetDiscoverableType> _binaryDiscoverableTypes = [];
@@ -807,6 +899,11 @@
     protected override async Task OnParametersSetAsync()
     {
         await ReloadCatalogAsync();
+        if (_editingType is not null && IsTypeDirty)
+        {
+            return;
+        }
+
         if (TypeId.HasValue)
         {
             var found = _allTypes.FirstOrDefault(t => t.Id == TypeId.Value);
@@ -830,10 +927,21 @@
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(s => s)
             .ToList();
+
+        if (!string.IsNullOrEmpty(_selectedNamespace) &&
+            !_namespaces.Contains(_selectedNamespace, StringComparer.OrdinalIgnoreCase))
+        {
+            _selectedNamespace = string.Empty;
+        }
     }
 
     private void SelectType(TypeDefinition t)
     {
+        if (_editingType is not null && !_isNew && _editingType.Id == t.Id)
+        {
+            return;
+        }
+
         _statusBanner = null;
         _showDeleteConfirmModal = false;
         Nav.NavigateTo($"/types/{t.Id}");
@@ -842,32 +950,57 @@
     private void CloneForEditing(TypeDefinition source, bool isNew)
     {
         _isNew = isNew;
-        _editingType = new TypeDefinition
+        if (!isNew)
         {
-            Id = source.Id,
-            Kind = source.Kind,
-            IsFlagsEnum = source.IsFlagsEnum,
-            Name = source.Name,
-            Namespace = source.Namespace,
-            Tags = source.Tags,
-            Description = source.Description,
-            EnumMembers = source.EnumMembers.Select(m => m.Clone()).ToList(),
-            Properties = source.Properties.Select(p => new PropertyDefinition
-            {
-                Id = p.Id,
-                OwnerTypeId = source.Id,
-                Name = p.Name,
-                Description = p.Description,
-                Type = p.Type.Clone(),
-                IsNullable = p.IsNullable,
-                IsOptional = p.IsOptional,
-                SortOrder = p.SortOrder
-            }).ToList()
-        };
+            _loadedRouteTypeId = source.Id;
+        }
+        _editingType = CloneTypeObject(source);
+        _cleanTypeSnapshot = CloneTypeObject(source);
     }
+
+    private static TypeDefinition CloneTypeObject(TypeDefinition source) => new()
+    {
+        Id = source.Id,
+        Kind = source.Kind,
+        IsFlagsEnum = source.IsFlagsEnum,
+        Name = source.Name,
+        Namespace = source.Namespace,
+        Tags = source.Tags,
+        Description = source.Description,
+        EnumMembers = source.EnumMembers.Select(m => m.Clone()).ToList(),
+        Properties = source.Properties.Select(p => new PropertyDefinition
+        {
+            Id = p.Id,
+            OwnerTypeId = source.Id,
+            Name = p.Name,
+            Description = p.Description,
+            Type = p.Type.Clone(),
+            IsNullable = p.IsNullable,
+            IsOptional = p.IsOptional,
+            SortOrder = p.SortOrder
+        }).ToList()
+    };
+
+    private Task RequestCreateNewTypeAsync() =>
+        RunWithDirtyCheckAsync(() =>
+        {
+            CreateNewType();
+            return Task.CompletedTask;
+        });
+
+    private Task RequestCreateNewEnumAsync() =>
+        RunWithDirtyCheckAsync(() =>
+        {
+            CreateNewEnum();
+            return Task.CompletedTask;
+        });
 
     private void CreateNewType()
     {
+        if (!_isNew && _editingType is not null)
+        {
+            _previousSelectedTypeId = _editingType.Id;
+        }
         _statusBanner = null;
         _showDeleteConfirmModal = false;
         var draft = new TypeDefinition
@@ -892,6 +1025,10 @@
 
     private void CreateNewEnum()
     {
+        if (!_isNew && _editingType is not null)
+        {
+            _previousSelectedTypeId = _editingType.Id;
+        }
         _statusBanner = null;
         _showDeleteConfirmModal = false;
         var draft = new TypeDefinition
@@ -911,6 +1048,147 @@
             ]
         };
         CloneForEditing(draft, isNew: true);
+    }
+
+    private Task DiscardTypeChangesAsync()
+    {
+        _statusBanner = null;
+        if (_isNew)
+        {
+            var restore = _previousSelectedTypeId.HasValue
+                ? _allTypes.FirstOrDefault(t => t.Id == _previousSelectedTypeId.Value)
+                : null;
+            restore ??= _allTypes.FirstOrDefault();
+            _previousSelectedTypeId = null;
+
+            if (restore is not null)
+            {
+                CloneForEditing(restore, isNew: false);
+            }
+            else
+            {
+                _editingType = null;
+                _cleanTypeSnapshot = null;
+                _isNew = false;
+            }
+            return Task.CompletedTask;
+        }
+
+        var fromCatalog = _editingType is not null
+            ? _allTypes.FirstOrDefault(t => t.Id == _editingType.Id) ?? _cleanTypeSnapshot
+            : null;
+        if (fromCatalog is not null)
+        {
+            CloneForEditing(fromCatalog, isNew: false);
+        }
+        return Task.CompletedTask;
+    }
+
+    private Task RunWithDirtyCheckAsync(Func<Task> action)
+    {
+        if (!IsTypeDirty)
+        {
+            return action();
+        }
+
+        _pendingDirtyAction = action;
+        _showUnsavedModal = true;
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    private void OnBeforeInternalNavigation(LocationChangingContext ctx)
+    {
+        if (_suppressNavLock)
+        {
+            _suppressNavLock = false;
+            return;
+        }
+
+        if (!IsTypeDirty)
+        {
+            return;
+        }
+
+        ctx.PreventNavigation();
+        var target = ctx.TargetLocation;
+        _pendingDirtyAction = () =>
+        {
+            _suppressNavLock = true;
+            Nav.NavigateTo(target);
+            return Task.CompletedTask;
+        };
+        _showUnsavedModal = true;
+        StateHasChanged();
+    }
+
+    private async Task SaveAndContinueDirtyAsync()
+    {
+        if (_isSavingBeforeLeave) return;
+        _isSavingBeforeLeave = true;
+        StateHasChanged();
+
+        try
+        {
+            var savedOk = await TrySaveCurrentTypeAsync(replaceUrl: false);
+            _showUnsavedModal = false;
+            if (!savedOk)
+            {
+                _pendingDirtyAction = null;
+                return;
+            }
+
+            var next = _pendingDirtyAction;
+            _pendingDirtyAction = null;
+            if (next is not null)
+            {
+                await next();
+            }
+        }
+        finally
+        {
+            _isSavingBeforeLeave = false;
+        }
+    }
+
+    private async Task DiscardAndContinueDirtyAsync()
+    {
+        _showUnsavedModal = false;
+        await DiscardTypeChangesAsync();
+        var next = _pendingDirtyAction;
+        _pendingDirtyAction = null;
+        if (next is not null)
+        {
+            await next();
+        }
+    }
+
+    private void StayAfterDirtyPrompt()
+    {
+        _showUnsavedModal = false;
+        _pendingDirtyAction = null;
+    }
+
+    private async Task OnBulkNamespaceRenamedAsync(string summary)
+    {
+        await ReloadCatalogAsync();
+        if (_editingType is not null && !_isNew)
+        {
+            var updated = _allTypes.FirstOrDefault(t => t.Id == _editingType.Id);
+            if (updated is not null)
+            {
+                if (!IsTypeDirty)
+                {
+                    CloneForEditing(updated, isNew: false);
+                }
+                else
+                {
+                    _cleanTypeSnapshot = CloneTypeObject(updated);
+                }
+            }
+        }
+        _isErrorBanner = false;
+        _statusBanner = summary;
     }
 
     private void AddEnumMember()
@@ -965,14 +1243,16 @@
         _editingType?.Properties.Remove(prop);
     }
 
-    private async Task SaveCurrentTypeAsync()
+    private async Task SaveCurrentTypeAsync() => await TrySaveCurrentTypeAsync(replaceUrl: true);
+
+    private async Task<bool> TrySaveCurrentTypeAsync(bool replaceUrl)
     {
-        if (_editingType is null) return;
+        if (_editingType is null) return false;
         if (string.IsNullOrWhiteSpace(_editingType.Name))
         {
             _isErrorBanner = true;
             _statusBanner = "Type Name is required.";
-            return;
+            return false;
         }
 
         if (_editingType.IsEnum)
@@ -981,7 +1261,7 @@
             {
                 _isErrorBanner = true;
                 _statusBanner = "Every enum value must have a non-empty name.";
-                return;
+                return false;
             }
 
             var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -991,7 +1271,7 @@
                 {
                     _isErrorBanner = true;
                     _statusBanner = $"Enum value names must be unique (duplicate '{m.Name.Trim()}').";
-                    return;
+                    return false;
                 }
             }
         }
@@ -999,17 +1279,24 @@
         {
             _isErrorBanner = true;
             _statusBanner = "Every property must have a non-empty name.";
-            return;
+            return false;
         }
 
         var saved = await Catalog.SaveTypeAsync(_editingType);
         await ReloadCatalogAsync();
         CloneForEditing(saved, isNew: false);
+        _previousSelectedTypeId = null;
         _isErrorBanner = false;
         _statusBanner = saved.IsEnum
             ? $"Saved '{saved.QualifiedName}' ({saved.EnumMembers.Count} enum values)."
             : $"Saved '{saved.QualifiedName}' ({saved.Properties.Count} properties).";
-        Nav.NavigateTo($"/types/{saved.Id}", replace: true);
+
+        if (replaceUrl)
+        {
+            _suppressNavLock = true;
+            Nav.NavigateTo($"/types/{saved.Id}", replace: true);
+        }
+        return true;
     }
 
     private void OpenDeleteConfirmModal()
@@ -1041,8 +1328,11 @@
             }
 
             _editingType = null;
+            _cleanTypeSnapshot = null;
+            _loadedRouteTypeId = null;
             _statusBanner = null;
             await ReloadCatalogAsync();
+            _suppressNavLock = true;
             Nav.NavigateTo("/types");
         }
         finally
@@ -1050,6 +1340,18 @@
             _isDeletingType = false;
             _showDeleteConfirmModal = false;
         }
+    }
+
+    private void OnQuickCreateBackdropClick()
+    {
+        if (!string.IsNullOrWhiteSpace(_quickTypeName) || !string.IsNullOrWhiteSpace(_quickTypeDescription)) return;
+        _quickCreateTargetDescriptor = null;
+    }
+
+    private void OnCodeImportBackdropClick()
+    {
+        if (!string.IsNullOrWhiteSpace(_importCodeText) || _importPreview is { Success: true }) return;
+        CloseImportModal();
     }
 
     private void OpenQuickCreateTypeModal(TypeDescriptor targetDescriptor)
@@ -1246,6 +1548,12 @@
         _showBinaryImportModal = true;
     }
 
+    private void OnBinaryModalBackdropClick()
+    {
+        if (_uploadedBinaryFiles.Count > 0) return;
+        CloseBinaryImportModal();
+    }
+
     private void CloseBinaryImportModal()
     {
         if (_isImportingBinary || _isLoadingBinaryFiles) return;
@@ -1258,6 +1566,7 @@
         _binaryWorkspace?.Dispose();
         _binaryWorkspace = null;
         _binaryLoadError = null;
+        _uploadedBinaryFiles = [];
         _binaryOptions = new DotNetImportOptions
         {
             ExistingCatalogTypes = _allTypes
@@ -1282,33 +1591,18 @@
         {
             const int maxFiles = 64;
             const long maxBytesPerFile = 64L * 1024 * 1024;
-            var uploaded = new List<DotNetUploadedFile>();
+            var newlyUploaded = new List<DotNetUploadedFile>();
 
             foreach (var file in e.GetMultipleFiles(maxFiles))
             {
                 await using var stream = file.OpenReadStream(maxAllowedSize: maxBytesPerFile);
                 using var ms = new MemoryStream();
                 await stream.CopyToAsync(ms);
-                uploaded.Add(new DotNetUploadedFile(file.Name, ms.ToArray()));
+                newlyUploaded.Add(new DotNetUploadedFile(file.Name, ms.ToArray()));
             }
 
-            _binaryWorkspace?.Dispose();
-            _binaryWorkspace = DotNetAssemblyTypeImporter.LoadWorkspace(uploaded);
-            _selectedBinaryKeys.Clear();
-            _binarySelectionResult = null;
-            _binarySearch = string.Empty;
-            _binaryNsFilter = string.Empty;
-
-            if (!_binaryWorkspace.Success)
-            {
-                _binaryLoadError = _binaryWorkspace.ErrorMessage ?? "Could not read any managed .NET assemblies.";
-                _binaryDiscoverableTypes = [];
-                _binaryNamespaces = [];
-            }
-            else
-            {
-                RefreshBinaryDiscoveryAndPreview();
-            }
+            _uploadedBinaryFiles = DotNetAssemblyTypeImporter.MergeUploadedFiles(_uploadedBinaryFiles, newlyUploaded);
+            ReloadBinaryWorkspaceFromUploadedFiles();
         }
         catch (Exception ex)
         {
@@ -1317,6 +1611,50 @@
         finally
         {
             _isLoadingBinaryFiles = false;
+        }
+    }
+
+    private void RemoveBinaryUploadedFile(string fileName)
+    {
+        if (_isImportingBinary || _isLoadingBinaryFiles) return;
+        _uploadedBinaryFiles = DotNetAssemblyTypeImporter.RemoveUploadedFile(_uploadedBinaryFiles, fileName);
+        if (_uploadedBinaryFiles.Count == 0)
+        {
+            _binaryWorkspace?.Dispose();
+            _binaryWorkspace = null;
+            _binaryLoadError = null;
+            _binaryDiscoverableTypes = [];
+            _binaryNamespaces = [];
+            _selectedBinaryKeys.Clear();
+            _binarySelectionResult = null;
+            return;
+        }
+
+        ReloadBinaryWorkspaceFromUploadedFiles();
+    }
+
+    private void ClearAllBinaryUploadedFiles()
+    {
+        if (_isImportingBinary || _isLoadingBinaryFiles) return;
+        ResetBinaryImportState();
+    }
+
+    private void ReloadBinaryWorkspaceFromUploadedFiles()
+    {
+        _binaryWorkspace?.Dispose();
+        _binaryWorkspace = DotNetAssemblyTypeImporter.LoadWorkspace(_uploadedBinaryFiles);
+
+        if (!_binaryWorkspace.Success)
+        {
+            _binaryLoadError = _binaryWorkspace.ErrorMessage ?? "Could not read any managed .NET assemblies.";
+            _binaryDiscoverableTypes = [];
+            _binaryNamespaces = [];
+            _binarySelectionResult = null;
+        }
+        else
+        {
+            _binaryLoadError = null;
+            RefreshBinaryDiscoveryAndPreview();
         }
     }
 
@@ -1347,6 +1685,18 @@
     private void OnBinaryTargetNamespaceChanged(ChangeEventArgs e)
     {
         _binaryOptions.TargetNamespace = e.Value?.ToString() ?? string.Empty;
+        RefreshBinaryPreview();
+    }
+
+    private void OnBinaryPrefixFromChanged(ChangeEventArgs e)
+    {
+        _binaryOptions.NamespacePrefixFrom = e.Value?.ToString() ?? string.Empty;
+        RefreshBinaryPreview();
+    }
+
+    private void OnBinaryPrefixToChanged(ChangeEventArgs e)
+    {
+        _binaryOptions.NamespacePrefixTo = e.Value?.ToString() ?? string.Empty;
         RefreshBinaryPreview();
     }
 
