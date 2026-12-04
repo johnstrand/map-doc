@@ -823,6 +823,30 @@ public static class MappingValidator
             return (ValidationSeverity.Valid, default, string.Empty);
         }
 
+        // Enum compatibility rules
+        if (source.BaseKind == BaseTypeKind.Enum || target.BaseKind == BaseTypeKind.Enum)
+        {
+            if (source.BaseKind == BaseTypeKind.Enum && target.BaseKind == BaseTypeKind.Enum)
+            {
+                if (target.EnumTypeId is null || source.EnumTypeId == target.EnumTypeId)
+                {
+                    return (ValidationSeverity.Valid, default, string.Empty);
+                }
+
+                return (ValidationSeverity.Warning, ValidationCode.ScalarTypeMismatch,
+                    $"Enum types differ ('{source.FormatDisplay(typeNames)}' vs '{target.FormatDisplay(typeNames)}'). Consider inserting a Value Mapping / Lookup functoid.");
+            }
+
+            if (source.BaseKind == BaseTypeKind.Boolean || target.BaseKind == BaseTypeKind.Boolean)
+            {
+                return (ValidationSeverity.Error, ValidationCode.StructuralTypeMismatch,
+                    $"Cannot map between enum '{(source.BaseKind == BaseTypeKind.Enum ? source.FormatDisplay(typeNames) : target.FormatDisplay(typeNames))}' and boolean directly.");
+            }
+
+            return (ValidationSeverity.Warning, ValidationCode.ScalarTypeMismatch,
+                $"Mapping between '{source.FormatDisplay(typeNames)}' and '{target.FormatDisplay(typeNames)}' may require explicit name/value conversion.");
+        }
+
         // Safe scalar widening rules
         if (IsSafeScalarWidening(source, target))
         {

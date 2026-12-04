@@ -40,6 +40,8 @@
     --type-arr-fg: #fb923c;
     --type-obj-bg: rgba(244, 114, 182, 0.15);
     --type-obj-fg: #f472b6;
+    --type-enum-bg: rgba(250, 204, 21, 0.15);
+    --type-enum-fg: #facc15;
 
     --shadow-lg: 0 14px 34px rgba(0, 0, 0, 0.48);
     --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.35);
@@ -82,6 +84,8 @@
     --type-arr-fg: #c2410c;
     --type-obj-bg: #fce7f3;
     --type-obj-fg: #be185d;
+    --type-enum-bg: #fef9c3;
+    --type-enum-fg: #a16207;
 
     --shadow-lg: 0 14px 34px rgba(15, 23, 42, 0.14);
     --shadow-card: 0 3px 10px rgba(15, 23, 42, 0.08);
@@ -315,6 +319,7 @@ a {
 .pill-Boolean { background: var(--type-bool-bg); color: var(--type-bool-fg); }
 .pill-Array { background: var(--type-arr-bg); color: var(--type-arr-fg); }
 .pill-Object { background: var(--type-obj-bg); color: var(--type-obj-fg); }
+.pill-Enum { background: var(--type-enum-bg); color: var(--type-enum-fg); }
 
 .pill-ns {
     background: var(--accent-soft);
