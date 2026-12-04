@@ -230,6 +230,63 @@ app.MapGet("/api/export/bundle", async (CatalogService catalog, CancellationToke
         $"mapdoc-catalog-{DateTime.UtcNow:yyyyMMdd-HHmm}.mapdoc.json");
 }).RequireAuthorization(AuthPolicies.AppAccess);
 
+const string XlsxContentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+app.MapGet("/api/export/mappings/{id:guid}/xlsx", async (Guid id, CatalogService catalog, CancellationToken ct) =>
+{
+    var mapping = await catalog.GetMappingByIdAsync(id, ct);
+    if (mapping is null) return Results.NotFound();
+
+    var types = await catalog.GetTypeCatalogDictionaryAsync(ct);
+    var functoids = await catalog.GetFunctoidCatalogDictionaryAsync(ct);
+    var bytes = ExcelCatalogExporter.ExportMapping(mapping, types, functoids);
+    var safeName = SanitizeFileName(mapping.Name) + ".xlsx";
+
+    return Results.File(bytes, XlsxContentType, safeName);
+}).RequireAuthorization(AuthPolicies.AppAccess);
+
+app.MapGet("/api/export/types/{id:guid}/xlsx", async (Guid id, CatalogService catalog, CancellationToken ct) =>
+{
+    var type = await catalog.GetTypeByIdAsync(id, ct);
+    if (type is null) return Results.NotFound();
+
+    var types = await catalog.GetTypeCatalogDictionaryAsync(ct);
+    var bytes = ExcelCatalogExporter.ExportTypes([type], types, $"Type: {type.QualifiedName}");
+    var safeName = SanitizeFileName(type.Name) + ".xlsx";
+
+    return Results.File(bytes, XlsxContentType, safeName);
+}).RequireAuthorization(AuthPolicies.AppAccess);
+
+app.MapGet("/api/export/types/xlsx", async (string? ns, CatalogService catalog, CancellationToken ct) =>
+{
+    var allTypes = await catalog.GetTypesAsync(ct);
+    var fullDict = allTypes.ToDictionary(t => t.Id);
+    var selected = string.IsNullOrWhiteSpace(ns)
+        ? allTypes
+        : allTypes.Where(t => string.Equals(t.Namespace, ns.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+
+    var scope = string.IsNullOrWhiteSpace(ns) ? "All Types & Enums" : $"Namespace: {ns.Trim()}";
+    var fileLabel = string.IsNullOrWhiteSpace(ns) ? "mapdoc-types" : $"mapdoc-types-{SanitizeFileName(ns.Trim())}";
+    var bytes = ExcelCatalogExporter.ExportTypes(selected, fullDict, scope);
+
+    return Results.File(bytes, XlsxContentType, $"{fileLabel}-{DateTime.UtcNow:yyyyMMdd-HHmm}.xlsx");
+}).RequireAuthorization(AuthPolicies.AppAccess);
+
+app.MapGet("/api/export/catalog/xlsx", async (CatalogService catalog, CancellationToken ct) =>
+{
+    var bundle = await catalog.ExportBundleAsync(ct);
+    var functoids = await catalog.GetFunctoidCatalogDictionaryAsync(ct);
+    var bytes = ExcelCatalogExporter.ExportCatalog(bundle, functoids);
+
+    return Results.File(bytes, XlsxContentType, $"mapdoc-catalog-{DateTime.UtcNow:yyyyMMdd-HHmm}.xlsx");
+}).RequireAuthorization(AuthPolicies.AppAccess);
+
+app.MapGet("/api/export/template/xlsx", () =>
+{
+    var bytes = ExcelCatalogExporter.GenerateBlankTemplate();
+    return Results.File(bytes, XlsxContentType, "mapdoc-import-template.xlsx");
+}).RequireAuthorization(AuthPolicies.AppAccess);
+
 app.MapGet("/health", () => Results.Ok(new { status = "healthy" })).AllowAnonymous();
 
 var razorComponents = app.MapRazorComponents<App>()

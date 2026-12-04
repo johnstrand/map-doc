@@ -623,6 +623,235 @@ public static partial class CodeTypeImporter
         return result;
     }
 
+    /// <summary>
+    /// Resolves selected derived types against existing catalog entries, handling reuse vs in-place updates
+    /// and unlinking references to unchecked types with non-blocking warnings.
+    /// </summary>
+    public static CodeImportSelectionPlan ResolveSelection(
+        IReadOnlyList<TypeDefinition> derivedTypes,
+        IReadOnlySet<Guid> selectedIds,
+        IReadOnlyList<TypeDefinition>? existingCatalogTypes,
+        bool updateExistingTypes)
+    {
+        var items = new List<TypeImportPreviewItem>(derivedTypes.Count);
+        var toCreate = new List<TypeDefinition>();
+        var toUpdate = new List<TypeDefinition>();
+        var reused = new List<TypeDefinition>();
+        var warnings = new List<string>();
+        var warningSet = new HashSet<string>(StringComparer.Ordinal);
+
+        var derivedById = derivedTypes.ToDictionary(t => t.Id);
+        var idRemap = new Dictionary<Guid, (Guid TargetId, bool IsEnum)>();
+        var seenReusedIds = new HashSet<Guid>();
+        var seenUpdateIds = new HashSet<Guid>();
+
+        var clonedEntries = new List<(Guid OrigId, TypeDefinition Cloned, bool IsIncluded, TypeDefinition? Match, DotNetResolvedItemStatus Status)>();
+
+        foreach (var src in derivedTypes)
+        {
+            var cloned = CloneTypeDefinition(src);
+            bool isIncluded = selectedIds.Contains(src.Id);
+            var match = FindCatalogCollision(cloned, existingCatalogTypes);
+
+            if (!isIncluded)
+            {
+                var excludedStatus = match is not null
+                    ? (updateExistingTypes ? DotNetResolvedItemStatus.UpdateExisting : DotNetResolvedItemStatus.ReuseExisting)
+                    : DotNetResolvedItemStatus.CreateNew;
+                clonedEntries.Add((src.Id, cloned, false, match, excludedStatus));
+                continue;
+            }
+
+            if (match is not null)
+            {
+                if (!updateExistingTypes)
+                {
+                    idRemap[src.Id] = (match.Id, match.IsEnum);
+                    if (seenReusedIds.Add(match.Id))
+                    {
+                        reused.Add(match);
+                    }
+                    clonedEntries.Add((src.Id, match, true, match, DotNetResolvedItemStatus.ReuseExisting));
+                }
+                else
+                {
+                    cloned.Id = match.Id;
+                    cloned.Tags = match.Tags;
+                    PreserveMatchingPropertyIds(cloned, match);
+                    idRemap[src.Id] = (match.Id, cloned.IsEnum);
+                    if (seenUpdateIds.Add(match.Id))
+                    {
+                        toUpdate.Add(cloned);
+                    }
+                    clonedEntries.Add((src.Id, cloned, true, match, DotNetResolvedItemStatus.UpdateExisting));
+                }
+            }
+            else
+            {
+                idRemap[src.Id] = (cloned.Id, cloned.IsEnum);
+                toCreate.Add(cloned);
+                clonedEntries.Add((src.Id, cloned, true, null, DotNetResolvedItemStatus.CreateNew));
+            }
+        }
+
+        foreach (var entry in clonedEntries)
+        {
+            if (entry.IsIncluded && entry.Status != DotNetResolvedItemStatus.ReuseExisting)
+            {
+                RewriteTypeReferences(entry.Cloned, derivedById, idRemap, existingCatalogTypes, warnings, warningSet);
+            }
+
+            items.Add(new TypeImportPreviewItem(
+                Key: entry.OrigId.ToString(),
+                Type: entry.Cloned,
+                Status: entry.Status,
+                IsIncluded: entry.IsIncluded,
+                IsDependency: false));
+        }
+
+        Guid? primaryId = items.FirstOrDefault(i => i.IsIncluded)?.Type.Id;
+
+        return new CodeImportSelectionPlan
+        {
+            Items = items,
+            TypesToCreate = toCreate,
+            TypesToUpdate = toUpdate,
+            ReusedCatalogTypes = reused,
+            Warnings = warnings,
+            PrimaryNavigateTypeId = primaryId
+        };
+    }
+
+    private static TypeDefinition CloneTypeDefinition(TypeDefinition src) => new()
+    {
+        Id = src.Id,
+        Kind = src.Kind,
+        IsFlagsEnum = src.IsFlagsEnum,
+        Name = src.Name,
+        Namespace = src.Namespace,
+        Tags = src.Tags,
+        Description = src.Description,
+        EnumMembers = src.EnumMembers.Select(m => m.Clone()).ToList(),
+        Properties = src.Properties.Select(p => new PropertyDefinition
+        {
+            Id = p.Id,
+            OwnerTypeId = src.Id,
+            Name = p.Name,
+            Description = p.Description,
+            Type = p.Type.Clone(),
+            IsNullable = p.IsNullable,
+            IsOptional = p.IsOptional,
+            SortOrder = p.SortOrder,
+            ReferencedTypeId = p.ReferencedTypeId
+        }).ToList()
+    };
+
+    private static TypeDefinition? FindCatalogCollision(
+        TypeDefinition candidate,
+        IReadOnlyList<TypeDefinition>? existingCatalogTypes)
+    {
+        if (existingCatalogTypes is null || existingCatalogTypes.Count == 0) return null;
+        return existingCatalogTypes.FirstOrDefault(t =>
+            t.Kind == candidate.Kind &&
+            string.Equals(t.Namespace, candidate.Namespace, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(t.Name, candidate.Name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static void PreserveMatchingPropertyIds(TypeDefinition target, TypeDefinition existingMatch)
+    {
+        if (target.IsEnum || existingMatch.Properties.Count == 0) return;
+
+        var existingByName = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
+        foreach (var ep in existingMatch.Properties)
+        {
+            existingByName.TryAdd(ep.Name, ep.Id);
+        }
+
+        foreach (var prop in target.Properties)
+        {
+            prop.OwnerTypeId = target.Id;
+            if (existingByName.TryGetValue(prop.Name, out var existingPropId))
+            {
+                prop.Id = existingPropId;
+            }
+        }
+    }
+
+    private static void RewriteTypeReferences(
+        TypeDefinition owner,
+        IReadOnlyDictionary<Guid, TypeDefinition> derivedById,
+        IReadOnlyDictionary<Guid, (Guid TargetId, bool IsEnum)> idRemap,
+        IReadOnlyList<TypeDefinition>? existingCatalogTypes,
+        List<string> warnings,
+        HashSet<string> warningSet)
+    {
+        for (int i = 0; i < owner.Properties.Count; i++)
+        {
+            var prop = owner.Properties[i];
+            prop.OwnerTypeId = owner.Id;
+            prop.SortOrder = i;
+            prop.Type = RewriteDescriptor(prop.Type, owner, prop, derivedById, idRemap, existingCatalogTypes, warnings, warningSet);
+            prop.SyncReferencedType();
+        }
+    }
+
+    private static TypeDescriptor RewriteDescriptor(
+        TypeDescriptor desc,
+        TypeDefinition owner,
+        PropertyDefinition prop,
+        IReadOnlyDictionary<Guid, TypeDefinition> derivedById,
+        IReadOnlyDictionary<Guid, (Guid TargetId, bool IsEnum)> idRemap,
+        IReadOnlyList<TypeDefinition>? existingCatalogTypes,
+        List<string> warnings,
+        HashSet<string> warningSet)
+    {
+        if (desc.BaseKind == BaseTypeKind.Array && desc.ElementType is not null)
+        {
+            var rewrittenElem = RewriteDescriptor(desc.ElementType, owner, prop, derivedById, idRemap, existingCatalogTypes, warnings, warningSet);
+            return TypeDescriptor.ArrayOf(rewrittenElem, desc.ElementIsNullable);
+        }
+
+        Guid? leafId = desc.BaseKind switch
+        {
+            BaseTypeKind.Object => desc.ObjectTypeId,
+            BaseTypeKind.Enum => desc.EnumTypeId,
+            _ => null
+        };
+
+        if (leafId is not Guid targetId)
+        {
+            return desc;
+        }
+
+        if (idRemap.TryGetValue(targetId, out var mapped))
+        {
+            return mapped.IsEnum
+                ? TypeDescriptor.EnumOf(mapped.TargetId)
+                : TypeDescriptor.ObjectOf(mapped.TargetId);
+        }
+
+        if (derivedById.TryGetValue(targetId, out var excludedType))
+        {
+            var catalogFallback = FindCatalogCollision(excludedType, existingCatalogTypes);
+            if (catalogFallback is not null)
+            {
+                return catalogFallback.IsEnum
+                    ? TypeDescriptor.EnumOf(catalogFallback.Id)
+                    : TypeDescriptor.ObjectOf(catalogFallback.Id);
+            }
+
+            var msg = $"Property '{owner.Name}.{prop.Name}' references excluded type '{excludedType.QualifiedName}' and will be imported as untyped object.";
+            if (warningSet.Add(msg))
+            {
+                warnings.Add(msg);
+            }
+
+            return TypeDescriptor.ObjectOf(null);
+        }
+
+        return desc;
+    }
+
     private static void NormalizeGeneratedTypes(List<TypeDefinition> types)
     {
         foreach (var type in types)

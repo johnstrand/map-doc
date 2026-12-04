@@ -15,11 +15,20 @@
         </div>
 
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <a href="/api/export/catalog/xlsx" target="_blank" class="btn" title="Export full catalog (types, enums, and transformations) to Excel (.xlsx)">Export Excel (.xlsx)</a>
+            <button type="button" class="btn" @onclick="() => _showExcelImport = true">Import Excel (.xlsx)</button>
             <button type="button" class="btn" @onclick="() => _showBundleImport = true">Import Bundle (.json)</button>
             <a href="/types" class="btn">Manage Types</a>
             <a href="/mappings" class="btn btn-primary">Open Mappings →</a>
         </div>
     </div>
+
+    @if (!string.IsNullOrWhiteSpace(_excelBanner))
+    {
+        <div style="margin-bottom:14px; padding:9px 12px; border-radius:8px; background:var(--ok-soft); color:var(--ok); font-weight:600; font-size:12.5px;">
+            @_excelBanner
+        </div>
+    }
 
     @if (_summary is not null)
     {
@@ -178,6 +187,12 @@
     </div>
 }
 
+<ExcelImportModal IsOpen="_showExcelImport"
+                  DefaultImportTypes="true"
+                  DefaultImportMappings="true"
+                  OnClose="() => _showExcelImport = false"
+                  OnImported="OnExcelImportedAsync" />
+
 @code {
     private DashboardSummary? _summary;
     private List<TypeDefinition> _types = [];
@@ -187,6 +202,8 @@
     private int _totalWarnings;
 
     private bool _showBundleImport;
+    private bool _showExcelImport;
+    private string? _excelBanner;
     private string _bundleJsonText = string.Empty;
     private string? _bundleMessage;
 
@@ -254,5 +271,11 @@
         {
             _bundleMessage = $"Import error: {ex.Message}";
         }
+    }
+
+    private async Task OnExcelImportedAsync((Guid? SingleTypeId, Guid? SingleMappingId, string SummaryMessage) args)
+    {
+        _excelBanner = args.SummaryMessage;
+        await LoadAsync();
     }
 }

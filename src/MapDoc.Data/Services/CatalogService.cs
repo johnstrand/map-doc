@@ -205,12 +205,31 @@ public sealed class CatalogService(IDbContextFactory<MapDocDbContext> dbFactory)
     /// <summary>
     /// Atomically inserts newly imported types and updates existing matched types in-place within a transaction.
     /// </summary>
-    public async Task SaveOrUpdateImportedTypesAsync(
+    public Task SaveOrUpdateImportedTypesAsync(
         IReadOnlyList<TypeDefinition> typesToCreate,
         IReadOnlyList<TypeDefinition> typesToUpdate,
+        CancellationToken ct = default) =>
+        SaveExcelImportAsync(typesToCreate, typesToUpdate, [], [], [], ct);
+
+    /// <summary>
+    /// Atomically persists types, enums, custom functoids, and mappings (both creates and in-place updates) in a single transaction.
+    /// </summary>
+    public async Task SaveExcelImportAsync(
+        IReadOnlyList<TypeDefinition> typesToCreate,
+        IReadOnlyList<TypeDefinition> typesToUpdate,
+        IReadOnlyList<FunctoidDefinition> customFunctoidsToCreate,
+        IReadOnlyList<MappingDefinition> mappingsToCreate,
+        IReadOnlyList<MappingDefinition> mappingsToUpdate,
         CancellationToken ct = default)
     {
-        if (typesToCreate.Count == 0 && typesToUpdate.Count == 0) return;
+        if (typesToCreate.Count == 0 &&
+            typesToUpdate.Count == 0 &&
+            customFunctoidsToCreate.Count == 0 &&
+            mappingsToCreate.Count == 0 &&
+            mappingsToUpdate.Count == 0)
+        {
+            return;
+        }
 
         var now = DateTime.UtcNow;
         var createProps = new List<PropertyDefinition>();
@@ -257,93 +276,266 @@ public sealed class CatalogService(IDbContextFactory<MapDocDbContext> dbFactory)
             }
         }
 
-        var updateIds = typesToUpdate.Select(t => t.Id).Distinct().ToList();
+        var createMappingSnapshots = mappingsToCreate.Select(m => SnapshotAndDetachMapping(m, now, isNew: true)).ToList();
+        var updateMappingSnapshots = mappingsToUpdate.Select(m => SnapshotAndDetachMapping(m, now, isNew: false)).ToList();
+
+        var updateTypeIds = typesToUpdate.Select(t => t.Id).Distinct().ToList();
+        var updateMapIds = mappingsToUpdate.Select(m => m.Id).Distinct().ToList();
 
         await ExecuteInTransactionAsync(async (db, token) =>
         {
-            Dictionary<Guid, TypeDefinition> existingById = [];
-            if (updateIds.Count > 0)
+            if (typesToCreate.Count > 0 || typesToUpdate.Count > 0)
             {
-                existingById = await db.Types
-                    .Include(t => t.Properties)
-                    .Where(t => updateIds.Contains(t.Id))
-                    .ToDictionaryAsync(t => t.Id, token);
+                await UpsertTypesInTransactionAsync(db, typesToCreate, typesToUpdate, createProps, updateTypeIds, now, token);
             }
 
-            if (typesToCreate.Count > 0)
+            if (customFunctoidsToCreate.Count > 0)
             {
-                db.Types.AddRange(typesToCreate);
-            }
-
-            foreach (var incoming in typesToUpdate)
-            {
-                if (!existingById.TryGetValue(incoming.Id, out var existing)) continue;
-                existing.Kind = incoming.Kind;
-                existing.IsFlagsEnum = incoming.IsFlagsEnum;
-                existing.Name = incoming.Name;
-                existing.Namespace = incoming.Namespace;
-                existing.Tags = incoming.Tags;
-                existing.Description = incoming.Description;
-                existing.EnumMembers = incoming.EnumMembers.Select(m => m.Clone()).ToList();
-                existing.UpdatedAtUtc = now;
-            }
-
-            // Phase 1: insert/update all TypeDefinition headers so cross-type and self-referential FKs exist
-            await db.SaveChangesAsync(token);
-
-            // Phase 2: insert created PropertyDefinitions and reconcile updated PropertyDefinitions
-            if (createProps.Count > 0)
-            {
-                db.Properties.AddRange(createProps);
-            }
-
-            foreach (var incoming in typesToUpdate)
-            {
-                if (!existingById.TryGetValue(incoming.Id, out var existing)) continue;
-
-                if (incoming.Kind == TypeDefinitionKind.Enum)
+                var existingFnIds = (await db.Functoids.Select(f => f.Id).ToListAsync(token)).ToHashSet();
+                foreach (var cf in customFunctoidsToCreate.Where(f => !existingFnIds.Contains(f.Id)))
                 {
-                    foreach (var oldProp in existing.Properties.ToList())
-                    {
-                        db.Properties.Remove(oldProp);
-                    }
-                    continue;
+                    cf.IsPreset = false;
+                    cf.PresetKey = null;
+                    cf.CreatedAtUtc = now;
+                    cf.UpdatedAtUtc = now;
+                    db.Functoids.Add(cf);
                 }
+                await db.SaveChangesAsync(token);
+            }
 
-                var incomingById = incoming.Properties.ToDictionary(p => p.Id);
-                foreach (var oldProp in existing.Properties.Where(op => !incomingById.ContainsKey(op.Id)).ToList())
-                {
-                    db.Properties.Remove(oldProp);
-                }
+            foreach (var (m, pages) in createMappingSnapshots)
+            {
+                db.Mappings.Add(m);
+                await db.SaveChangesAsync(token);
+                await InsertMappingPagesAsync(db, m.Id, pages, token);
+            }
 
-                foreach (var inProp in incoming.Properties)
+            if (updateMapIds.Count > 0)
+            {
+                var existingMaps = await db.Mappings
+                    .AsSplitQuery()
+                    .Include(m => m.GridPages)
+                        .ThenInclude(p => p.FunctoidInstances)
+                    .Include(m => m.GridPages)
+                        .ThenInclude(p => p.Links)
+                    .Where(m => updateMapIds.Contains(m.Id))
+                    .ToDictionaryAsync(m => m.Id, token);
+
+                foreach (var (incoming, pages) in updateMappingSnapshots)
                 {
-                    var match = existing.Properties.FirstOrDefault(ep => ep.Id == inProp.Id);
-                    if (match is null)
+                    if (!existingMaps.TryGetValue(incoming.Id, out var existing))
                     {
-                        inProp.OwnerTypeId = existing.Id;
-                        inProp.SyncReferencedType();
-                        db.Properties.Add(inProp);
+                        db.Mappings.Add(incoming);
+                        await db.SaveChangesAsync(token);
+                        await InsertMappingPagesAsync(db, incoming.Id, pages, token);
+                        continue;
                     }
-                    else
-                    {
-                        match.Name = inProp.Name;
-                        match.Description = inProp.Description;
-                        match.Type = inProp.Type.Clone();
-                        match.IsNullable = inProp.IsNullable;
-                        match.IsOptional = inProp.IsOptional;
-                        match.SortOrder = inProp.SortOrder;
-                        match.SyncReferencedType();
-                    }
+
+                    // Delete Links -> FunctoidInstances -> GridPages in SQL Server NoAction FK order
+                    foreach (var ep in existing.GridPages) db.Links.RemoveRange(ep.Links);
+                    await db.SaveChangesAsync(token);
+
+                    foreach (var ep in existing.GridPages) db.FunctoidInstances.RemoveRange(ep.FunctoidInstances);
+                    await db.SaveChangesAsync(token);
+
+                    db.GridPages.RemoveRange(existing.GridPages);
+                    await db.SaveChangesAsync(token);
+
+                    existing.Name = incoming.Name;
+                    existing.Namespace = incoming.Namespace;
+                    existing.Tags = incoming.Tags;
+                    existing.Description = incoming.Description;
+                    existing.SourceTypeId = incoming.SourceTypeId;
+                    existing.TargetTypeId = incoming.TargetTypeId;
+                    existing.UpdatedAtUtc = now;
+                    await db.SaveChangesAsync(token);
+
+                    await InsertMappingPagesAsync(db, existing.Id, pages, token);
                 }
             }
-
-            await db.SaveChangesAsync(token);
         }, ct);
 
         foreach (var (t, props) in savedCreatePropsByType)
         {
             t.Properties = props;
+        }
+        RestoreDetachedMappings(createMappingSnapshots);
+        RestoreDetachedMappings(updateMappingSnapshots);
+    }
+
+    private static async Task UpsertTypesInTransactionAsync(
+        MapDocDbContext db,
+        IReadOnlyList<TypeDefinition> typesToCreate,
+        IReadOnlyList<TypeDefinition> typesToUpdate,
+        List<PropertyDefinition> createProps,
+        List<Guid> updateIds,
+        DateTime now,
+        CancellationToken token)
+    {
+        Dictionary<Guid, TypeDefinition> existingById = [];
+        if (updateIds.Count > 0)
+        {
+            existingById = await db.Types
+                .Include(t => t.Properties)
+                .Where(t => updateIds.Contains(t.Id))
+                .ToDictionaryAsync(t => t.Id, token);
+        }
+
+        if (typesToCreate.Count > 0)
+        {
+            db.Types.AddRange(typesToCreate);
+        }
+
+        foreach (var incoming in typesToUpdate)
+        {
+            if (!existingById.TryGetValue(incoming.Id, out var existing)) continue;
+            existing.Kind = incoming.Kind;
+            existing.IsFlagsEnum = incoming.IsFlagsEnum;
+            existing.Name = incoming.Name;
+            existing.Namespace = incoming.Namespace;
+            existing.Tags = incoming.Tags;
+            existing.Description = incoming.Description;
+            existing.EnumMembers = incoming.EnumMembers.Select(m => m.Clone()).ToList();
+            existing.UpdatedAtUtc = now;
+        }
+
+        // Phase 1: insert/update all TypeDefinition headers so cross-type and self-referential FKs exist
+        await db.SaveChangesAsync(token);
+
+        // Phase 2: insert created PropertyDefinitions and reconcile updated PropertyDefinitions
+        if (createProps.Count > 0)
+        {
+            db.Properties.AddRange(createProps);
+        }
+
+        foreach (var incoming in typesToUpdate)
+        {
+            if (!existingById.TryGetValue(incoming.Id, out var existing)) continue;
+
+            if (incoming.Kind == TypeDefinitionKind.Enum)
+            {
+                foreach (var oldProp in existing.Properties.ToList())
+                {
+                    db.Properties.Remove(oldProp);
+                }
+                continue;
+            }
+
+            var incomingById = incoming.Properties.ToDictionary(p => p.Id);
+            foreach (var oldProp in existing.Properties.Where(op => !incomingById.ContainsKey(op.Id)).ToList())
+            {
+                db.Properties.Remove(oldProp);
+            }
+
+            foreach (var inProp in incoming.Properties)
+            {
+                var match = existing.Properties.FirstOrDefault(ep => ep.Id == inProp.Id);
+                if (match is null)
+                {
+                    inProp.OwnerTypeId = existing.Id;
+                    inProp.SyncReferencedType();
+                    db.Properties.Add(inProp);
+                }
+                else
+                {
+                    match.Name = inProp.Name;
+                    match.Description = inProp.Description;
+                    match.Type = inProp.Type.Clone();
+                    match.IsNullable = inProp.IsNullable;
+                    match.IsOptional = inProp.IsOptional;
+                    match.SortOrder = inProp.SortOrder;
+                    match.SyncReferencedType();
+                }
+            }
+        }
+
+        await db.SaveChangesAsync(token);
+    }
+
+    private sealed record DetachedMappingSnapshot(
+        MappingDefinition Mapping,
+        List<(MappingGridPage Page, List<MappingFunctoidInstance> Functoids, List<MappingLink> Links)> Pages);
+
+    private static DetachedMappingSnapshot SnapshotAndDetachMapping(MappingDefinition m, DateTime now, bool isNew)
+    {
+        if (m.Id == Guid.Empty) m.Id = Guid.NewGuid();
+        m.Name = m.Name.Trim();
+        m.Namespace = m.Namespace.Trim();
+        m.Tags = m.Tags.Trim();
+        m.Description = m.Description.Trim();
+        m.SourceType = null;
+        m.TargetType = null;
+        if (isNew) m.CreatedAtUtc = now;
+        m.UpdatedAtUtc = now;
+
+        if (m.GridPages.Count == 0)
+        {
+            m.GridPages.Add(new MappingGridPage
+            {
+                Id = Guid.NewGuid(),
+                MappingId = m.Id,
+                Name = "Main",
+                SortOrder = 0
+            });
+        }
+
+        var pages = m.GridPages.Select((page, idx) =>
+        {
+            if (page.Id == Guid.Empty) page.Id = Guid.NewGuid();
+            page.MappingId = m.Id;
+            page.SortOrder = idx;
+            var funcs = page.FunctoidInstances.ToList();
+            var links = page.Links.ToList();
+            page.FunctoidInstances = [];
+            page.Links = [];
+            return (page, funcs, links);
+        }).ToList();
+
+        m.GridPages = [];
+        return new DetachedMappingSnapshot(m, pages);
+    }
+
+    private static async Task InsertMappingPagesAsync(
+        MapDocDbContext db,
+        Guid mappingId,
+        List<(MappingGridPage Page, List<MappingFunctoidInstance> Functoids, List<MappingLink> Links)> pages,
+        CancellationToken token)
+    {
+        foreach (var (page, funcs, links) in pages)
+        {
+            page.MappingId = mappingId;
+            db.GridPages.Add(page);
+            await db.SaveChangesAsync(token);
+
+            foreach (var fi in funcs)
+            {
+                if (fi.Id == Guid.Empty) fi.Id = Guid.NewGuid();
+                fi.GridPageId = page.Id;
+                fi.FunctoidDefinition = null;
+                db.FunctoidInstances.Add(fi);
+            }
+            await db.SaveChangesAsync(token);
+
+            foreach (var ln in links)
+            {
+                if (ln.Id == Guid.Empty) ln.Id = Guid.NewGuid();
+                ln.GridPageId = page.Id;
+                db.Links.Add(ln);
+            }
+            await db.SaveChangesAsync(token);
+        }
+    }
+
+    private static void RestoreDetachedMappings(List<DetachedMappingSnapshot> snapshots)
+    {
+        foreach (var (m, pages) in snapshots)
+        {
+            foreach (var (page, funcs, links) in pages)
+            {
+                page.FunctoidInstances = funcs;
+                page.Links = links;
+                m.GridPages.Add(page);
+            }
         }
     }
 

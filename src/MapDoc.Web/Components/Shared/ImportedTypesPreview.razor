@@ -1,0 +1,296 @@
+@if (Items.Count == 0)
+{
+    <div style="padding:18px; text-align:center; color:var(--text-muted); font-size:12px;">
+        No types in preview.
+    </div>
+}
+else
+{
+    var combinedCatalog = BuildCombinedCatalog();
+
+    <div style="display:flex; flex-direction:column; gap:8px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:11.5px; color:var(--text-secondary);">
+            <span>@Items.Count(i => i.IsIncluded) of @Items.Count type(s) selected</span>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                @if (AllowSelection && Items.Count > 1)
+                {
+                    <button type="button" class="btn btn-xs" disabled="@Disabled" @onclick="() => OnToggleAll.InvokeAsync(true)">Select All</button>
+                    <button type="button" class="btn btn-xs btn-ghost" disabled="@Disabled" @onclick="() => OnToggleAll.InvokeAsync(false)">Clear</button>
+                }
+                <button type="button" class="btn btn-xs btn-ghost" @onclick="ExpandAllCards">Expand All</button>
+                <button type="button" class="btn btn-xs btn-ghost" @onclick="CollapseAllCards">Collapse All</button>
+            </div>
+        </div>
+
+        <div style="max-height:@MaxHeight; overflow-y:auto; display:flex; flex-direction:column; gap:8px; padding-right:2px;">
+            @foreach (var item in Items)
+            {
+                var t = item.Type;
+                var isCardExpanded = _expandedCardKeys.Contains(item.Key);
+                var cardOpacity = item.IsIncluded ? "1" : "0.6";
+
+                <div style="border:1px solid var(--border-subtle); border-radius:8px; background:var(--bg-surface); opacity:@cardOpacity; overflow:hidden;">
+                    <!-- Collapsible Card Header -->
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 10px; background:var(--bg-elevated); cursor:pointer; user-select:none;"
+                         @onclick="() => ToggleCard(item.Key)">
+                        <div style="display:flex; align-items:center; gap:7px; min-width:0; flex-wrap:wrap;">
+                            @if (AllowSelection)
+                            {
+                                <span @onclick:stopPropagation="true" style="display:inline-flex; align-items:center;">
+                                    <input type="checkbox"
+                                           checked="@item.IsIncluded"
+                                           disabled="@Disabled"
+                                           @onchange="e => OnToggleSelection.InvokeAsync((item.Key, (bool)(e.Value ?? false)))" />
+                                </span>
+                            }
+                            <span style="font-size:11px; color:var(--text-muted); width:12px; display:inline-block;">@(isCardExpanded ? "▾" : "▸")</span>
+                            @if (!string.IsNullOrWhiteSpace(t.Namespace))
+                            {
+                                <span class="pill pill-ns">@t.Namespace</span>
+                            }
+                            @if (t.IsEnum)
+                            {
+                                <span class="pill pill-Enum">enum@(t.IsFlagsEnum ? " flags" : "")</span>
+                            }
+                            <strong style="font-size:13px;">@t.Name</strong>
+                            <span style="font-size:11.5px; color:var(--text-secondary);">
+                                (@(t.IsEnum ? $"{t.EnumMembers.Count} values" : $"{t.Properties.Count} properties"))
+                            </span>
+                        </div>
+
+                        <div style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
+                            @if (!item.IsIncluded)
+                            {
+                                <span class="pill">excluded</span>
+                            }
+                            else
+                            {
+                                @switch (item.Status)
+                                {
+                                    case DotNetResolvedItemStatus.CreateNew:
+                                        <span class="pill pill-Boolean">new</span>
+                                        break;
+                                    case DotNetResolvedItemStatus.UpdateExisting:
+                                        <span class="pill pill-Number">update</span>
+                                        break;
+                                    case DotNetResolvedItemStatus.ReuseExisting:
+                                        <span class="pill">reused</span>
+                                        break;
+                                }
+                            }
+                            @if (item.IsDependency)
+                            {
+                                <span class="pill pill-Object">dependency</span>
+                            }
+                        </div>
+                    </div>
+
+                    @if (isCardExpanded)
+                    {
+                        <div style="padding:8px 10px; border-top:1px solid var(--border-subtle);">
+                            @if (!string.IsNullOrWhiteSpace(t.Description))
+                            {
+                                <div style="font-size:12px; color:var(--text-secondary); margin-bottom:8px;">
+                                    @t.Description
+                                </div>
+                            }
+
+                            @if (t.IsEnum)
+                            {
+                                @if (t.EnumMembers.Count == 0)
+                                {
+                                    <div style="font-size:12px; color:var(--text-muted);">No enum values defined.</div>
+                                }
+                                else
+                                {
+                                    <table style="width:100%; border-collapse:collapse; font-size:12px;">
+                                        <thead>
+                                            <tr style="border-bottom:1px solid var(--border-subtle); color:var(--text-secondary); text-align:left;">
+                                                <th style="padding:4px 6px; font-weight:600;">Member Name</th>
+                                                <th style="padding:4px 6px; font-weight:600; width:110px;">Numeric Value</th>
+                                                <th style="padding:4px 6px; font-weight:600;">Description</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            @foreach (var em in t.EnumMembers)
+                                            {
+                                                <tr style="border-bottom:1px solid var(--border-subtle);">
+                                                    <td style="padding:4px 6px;"><code class="mono">@em.Name</code></td>
+                                                    <td style="padding:4px 6px;"><code class="mono">@em.Value</code></td>
+                                                    <td style="padding:4px 6px; color:var(--text-secondary);">@(string.IsNullOrWhiteSpace(em.Description) ? "—" : em.Description)</td>
+                                                </tr>
+                                            }
+                                        </tbody>
+                                    </table>
+                                }
+                            }
+                            else if (t.Properties.Count == 0)
+                            {
+                                <div style="font-size:12px; color:var(--text-muted);">No properties defined.</div>
+                            }
+                            else
+                            {
+                                var expandedPaths = GetExpandedPaths(item.Key);
+                                var treeRoots = PropertyPathResolver.BuildTree(t, combinedCatalog, expandedPaths);
+                                var visibleNodes = PropertyPathResolver.FlattenVisible(treeRoots);
+
+                                <table style="width:100%; border-collapse:collapse; font-size:12px;">
+                                    <thead>
+                                        <tr style="border-bottom:1px solid var(--border-subtle); color:var(--text-secondary); text-align:left;">
+                                            <th style="padding:4px 6px; font-weight:600;">Property</th>
+                                            <th style="padding:4px 6px; font-weight:600;">Type</th>
+                                            <th style="padding:4px 6px; font-weight:600;">Modifiers</th>
+                                            <th style="padding:4px 6px; font-weight:600;">Description</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var node in visibleNodes)
+                                        {
+                                            var leftPad = node.Depth * 16 + 6;
+                                            <tr style="border-bottom:1px solid var(--border-subtle);">
+                                                <td style="padding:4px 6px; padding-left:@(leftPad)px; white-space:nowrap;">
+                                                    @if (node.CanExpand && !node.IsRecursiveCycle)
+                                                    {
+                                                        <button type="button"
+                                                                class="btn btn-xs btn-ghost"
+                                                                style="padding:0 4px; min-width:18px; margin-right:3px;"
+                                                                title="@(node.IsExpanded ? "Collapse nested type" : "Expand nested type")"
+                                                                @onclick="() => ToggleTreePath(item.Key, node.Path)">
+                                                            @(node.IsExpanded ? "▾" : "▸")
+                                                        </button>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span style="display:inline-block; width:21px;"></span>
+                                                    }
+                                                    <span class="mono">@node.Name</span>
+                                                    @if (node.IsRecursiveCycle)
+                                                    {
+                                                        <span class="pill" style="margin-left:4px;">↻ cycle</span>
+                                                    }
+                                                </td>
+                                                <td style="padding:4px 6px; white-space:nowrap;">
+                                                    <span class="pill pill-@node.Type.BaseKind" title="@node.TypeFullDisplay">@node.TypeBadge</span>
+                                                </td>
+                                                <td style="padding:4px 6px; white-space:nowrap;">
+                                                    <div style="display:inline-flex; gap:4px; flex-wrap:wrap;">
+                                                        @if (!node.IsSyntheticArrayItem)
+                                                        {
+                                                            @if (!node.IsOptional)
+                                                            {
+                                                                <span class="pill" style="background:var(--accent-soft); color:var(--accent);">Required</span>
+                                                            }
+                                                            else
+                                                            {
+                                                                <span class="pill">Optional</span>
+                                                            }
+                                                        }
+                                                        @if (node.IsNullable)
+                                                        {
+                                                            <span class="pill" style="background:var(--warn-soft); color:var(--warn);">Nullable</span>
+                                                        }
+                                                    </div>
+                                                </td>
+                                                <td style="padding:4px 6px; color:var(--text-secondary);">
+                                                    @(string.IsNullOrWhiteSpace(node.Description) ? "—" : node.Description)
+                                                </td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public IReadOnlyList<TypeImportPreviewItem> Items { get; set; } = [];
+    [Parameter] public IReadOnlyList<TypeDefinition> ExistingCatalogTypes { get; set; } = [];
+    [Parameter] public bool AllowSelection { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string MaxHeight { get; set; } = "320px";
+    [Parameter] public EventCallback<(string Key, bool Selected)> OnToggleSelection { get; set; }
+    [Parameter] public EventCallback<bool> OnToggleAll { get; set; }
+
+    private readonly HashSet<string> _expandedCardKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HashSet<string>> _expandedTreePathsByCard = new(StringComparer.Ordinal);
+    private string _lastKeysSignature = string.Empty;
+
+    protected override void OnParametersSet()
+    {
+        var sig = string.Join("|", Items.Select(i => i.Key));
+        if (!string.Equals(sig, _lastKeysSignature, StringComparison.Ordinal))
+        {
+            _lastKeysSignature = sig;
+            _expandedCardKeys.Clear();
+            _expandedTreePathsByCard.Clear();
+
+            int autoExpandLimit = Items.Count <= 6 ? Items.Count : 3;
+            for (int i = 0; i < autoExpandLimit; i++)
+            {
+                _expandedCardKeys.Add(Items[i].Key);
+            }
+        }
+    }
+
+    private Dictionary<Guid, TypeDefinition> BuildCombinedCatalog()
+    {
+        var dict = new Dictionary<Guid, TypeDefinition>();
+        foreach (var existing in ExistingCatalogTypes)
+        {
+            dict[existing.Id] = existing;
+        }
+        foreach (var item in Items)
+        {
+            if (item.IsIncluded)
+            {
+                dict[item.Type.Id] = item.Type;
+            }
+        }
+        return dict;
+    }
+
+    private HashSet<string> GetExpandedPaths(string cardKey)
+    {
+        if (!_expandedTreePathsByCard.TryGetValue(cardKey, out var set))
+        {
+            set = new HashSet<string>(StringComparer.Ordinal);
+            _expandedTreePathsByCard[cardKey] = set;
+        }
+        return set;
+    }
+
+    private void ToggleCard(string key)
+    {
+        if (!_expandedCardKeys.Add(key))
+        {
+            _expandedCardKeys.Remove(key);
+        }
+    }
+
+    private void ToggleTreePath(string cardKey, string path)
+    {
+        var set = GetExpandedPaths(cardKey);
+        if (!set.Add(path))
+        {
+            set.Remove(path);
+        }
+    }
+
+    private void ExpandAllCards()
+    {
+        foreach (var item in Items)
+        {
+            _expandedCardKeys.Add(item.Key);
+        }
+    }
+
+    private void CollapseAllCards()
+    {
+        _expandedCardKeys.Clear();
+    }
+}
