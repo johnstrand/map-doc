@@ -46,7 +46,7 @@ else
                             <span style="font-size:11px; color:var(--text-muted); width:12px; display:inline-block;">@(isCardExpanded ? "▾" : "▸")</span>
                             @if (!string.IsNullOrWhiteSpace(t.Namespace))
                             {
-                                <span class="pill pill-ns">@t.Namespace</span>
+                                <span class="pill pill-ns" title="@t.Namespace">@NamespaceFormatter.Abbreviate(t.Namespace, 28)</span>
                             }
                             @if (t.IsEnum)
                             {

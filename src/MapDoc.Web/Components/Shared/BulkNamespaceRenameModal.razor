@@ -1,0 +1,381 @@
+@inject CatalogService Catalog
+
+@if (IsOpen)
+{
+    var hasDirtyInput = !string.IsNullOrWhiteSpace(_sourceNamespace) || !string.IsNullOrWhiteSpace(_targetNamespace);
+
+    <div class="modal-backdrop" @onclick="OnBackdropClickAsync">
+        <div class="modal-panel" style="max-width:860px;" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <span>Bulk Rename / Replace Namespaces</span>
+                <button type="button" class="btn btn-xs btn-ghost" disabled="@_isApplying" @onclick="CloseAsync">✕</button>
+            </div>
+
+            <div class="modal-body">
+                @if (!string.IsNullOrWhiteSpace(_errorMessage))
+                {
+                    <div style="padding:8px 10px; border-radius:6px; background:var(--err-soft); color:var(--err); font-size:12.5px;">
+                        @_errorMessage
+                    </div>
+                }
+
+                <div class="card" style="padding:12px; display:flex; flex-direction:column; gap:10px;">
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                        <div>
+                            <label class="field-label">From Namespace / Prefix *</label>
+                            <div style="display:flex; gap:6px;">
+                                <input class="input input-sm"
+                                       style="flex:1;"
+                                       placeholder="e.g. Contoso.Contracts.V2"
+                                       value="@_sourceNamespace"
+                                       disabled="@_isApplying"
+                                       @oninput="OnSourceChanged" />
+                                @if (_availableNamespaces.Count > 0)
+                                {
+                                    <select class="input input-sm"
+                                            style="max-width:170px;"
+                                            value="@_selectedQuickNs"
+                                            disabled="@_isApplying"
+                                            @onchange="OnQuickNamespaceSelected">
+                                        <option value="">Pick existing…</option>
+                                        @foreach (var ns in _availableNamespaces)
+                                        {
+                                            <option value="@ns" title="@ns">@NamespaceFormatter.Abbreviate(ns, 26)</option>
+                                        }
+                                    </select>
+                                }
+                            </div>
+                        </div>
+
+                        <div>
+                            <label class="field-label">To Namespace / Prefix (empty to strip)</label>
+                            <input class="input input-sm"
+                                   placeholder="e.g. Orders (or leave blank)"
+                                   value="@_targetNamespace"
+                                   disabled="@_isApplying"
+                                   @oninput="OnTargetChanged" />
+                        </div>
+                    </div>
+
+                    <div style="display:flex; gap:16px; flex-wrap:wrap; align-items:center; font-size:12px;">
+                        <div style="display:inline-flex; gap:10px; align-items:center;">
+                            <span style="color:var(--text-secondary); font-weight:600;">Match mode:</span>
+                            <label style="display:inline-flex; align-items:center; gap:4px; cursor:pointer;">
+                                <input type="radio"
+                                       name="bulk-ns-mode"
+                                       checked="@(_matchMode == NamespaceMatchMode.Prefix)"
+                                       disabled="@_isApplying"
+                                       @onchange="() => SetMatchMode(NamespaceMatchMode.Prefix)" />
+                                <span>Prefix (keeps sub-namespaces)</span>
+                            </label>
+                            <label style="display:inline-flex; align-items:center; gap:4px; cursor:pointer;">
+                                <input type="radio"
+                                       name="bulk-ns-mode"
+                                       checked="@(_matchMode == NamespaceMatchMode.Exact)"
+                                       disabled="@_isApplying"
+                                       @onchange="() => SetMatchMode(NamespaceMatchMode.Exact)" />
+                                <span>Exact match only</span>
+                            </label>
+                        </div>
+
+                        <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
+                            <input type="checkbox" checked="@_includeMappings" disabled="@_isApplying" @onchange="OnIncludeMappingsChanged" />
+                            <span>Also rename Mappings</span>
+                        </label>
+
+                        <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
+                            <input type="checkbox" checked="@_skipColliding" disabled="@_isApplying" @onchange="OnSkipCollidingChanged" />
+                            <span>Skip colliding items</span>
+                        </label>
+                    </div>
+                </div>
+
+                @if (_plan.Candidates.Count == 0)
+                {
+                    <div style="padding:18px; text-align:center; color:var(--text-muted); font-size:12.5px; border:1px solid var(--border-subtle); border-radius:8px;">
+                        Enter a source namespace or prefix that differs from the target to preview affected items.
+                    </div>
+                }
+                else
+                {
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px;">
+                        <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                            <span class="status-pill status-ok">@_plan.TypesToRename.Count type(s)</span>
+                            @if (_plan.MappingsToRename.Count > 0)
+                            {
+                                <span class="status-pill status-ok">@_plan.MappingsToRename.Count mapping(s)</span>
+                            }
+                            @if (_plan.ActiveCollisionCount > 0)
+                            {
+                                <span class="status-pill status-err">@_plan.ActiveCollisionCount collision(s) — uncheck conflicts or enable Skip colliding items</span>
+                            }
+                            @if (_plan.SkippedCollisionCount > 0)
+                            {
+                                <span class="status-pill status-warn">@_plan.SkippedCollisionCount colliding skipped</span>
+                            }
+                        </div>
+
+                        <div style="display:flex; gap:6px;">
+                            <button type="button" class="btn btn-xs" disabled="@_isApplying" @onclick="() => ToggleAll(true)">Select All</button>
+                            <button type="button" class="btn btn-xs btn-ghost" disabled="@_isApplying" @onclick="() => ToggleAll(false)">Clear</button>
+                        </div>
+                    </div>
+
+                    <div style="max-height:310px; overflow-y:auto; border:1px solid var(--border-subtle); border-radius:8px;">
+                        <table class="diag-table">
+                            <thead>
+                                <tr>
+                                    <th style="width:28px;"></th>
+                                    <th style="width:76px;">Kind</th>
+                                    <th>Name</th>
+                                    <th>Old Namespace</th>
+                                    <th>New Namespace</th>
+                                    <th style="width:120px;">Status</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var c in _plan.Candidates)
+                                {
+                                    <tr>
+                                        <td>
+                                            <input type="checkbox"
+                                                   checked="@c.IsSelected"
+                                                   disabled="@_isApplying"
+                                                   @onchange="e => ToggleCandidate(c.Key, (bool)(e.Value ?? false))" />
+                                        </td>
+                                        <td>
+                                            @if (c.IsMapping)
+                                            {
+                                                <span class="pill">mapping</span>
+                                            }
+                                            else if (c.TypeKind == TypeDefinitionKind.Enum)
+                                            {
+                                                <span class="pill pill-Enum">enum</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="pill pill-Object">type</span>
+                                            }
+                                        </td>
+                                        <td><strong>@c.Name</strong></td>
+                                        <td class="mono" style="font-size:11.5px; color:var(--text-secondary);" title="@c.OldNamespace">
+                                            @(string.IsNullOrEmpty(c.OldNamespace) ? "(root)" : NamespaceFormatter.Abbreviate(c.OldNamespace, 28))
+                                        </td>
+                                        <td class="mono" style="font-size:11.5px;" title="@c.NewNamespace">
+                                            @(string.IsNullOrEmpty(c.NewNamespace) ? "(root)" : NamespaceFormatter.Abbreviate(c.NewNamespace, 28))
+                                        </td>
+                                        <td>
+                                            @if (!c.IsSelected)
+                                            {
+                                                <span class="pill">excluded</span>
+                                            }
+                                            else if (c.HasCollision)
+                                            {
+                                                <span class="status-pill @(_skipColliding ? "status-warn" : "status-err")" title="@c.CollisionReason">
+                                                    @(_skipColliding ? "skipped" : "collision")
+                                                </span>
+                                            }
+                                            else
+                                            {
+                                                <span class="status-pill status-ok">ready</span>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </div>
+
+            <div class="modal-footer">
+                <button type="button" class="btn" disabled="@_isApplying" @onclick="CloseAsync">Cancel</button>
+                <button type="button" class="btn btn-primary" disabled="@(_isApplying || !_plan.CanApply)" @onclick="ApplyRenameAsync">
+                    @(_isApplying ? "Renaming..." : $"Apply Rename ({_plan.TypesToRename.Count + _plan.MappingsToRename.Count})")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public string InitialSourceNamespace { get; set; } = string.Empty;
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<string> OnRenamed { get; set; }
+
+    private bool _wasOpen;
+    private bool _isApplying;
+    private string? _errorMessage;
+
+    private List<TypeDefinition> _allTypes = [];
+    private List<MappingDefinition> _allMappings = [];
+    private List<string> _availableNamespaces = [];
+
+    private string _sourceNamespace = string.Empty;
+    private string _targetNamespace = string.Empty;
+    private string _selectedQuickNs = string.Empty;
+    private NamespaceMatchMode _matchMode = NamespaceMatchMode.Prefix;
+    private bool _includeMappings;
+    private bool _skipColliding;
+    private HashSet<string>? _selectedKeys;
+    private NamespaceRenamePlan _plan = new();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (IsOpen && !_wasOpen)
+        {
+            _wasOpen = true;
+            _errorMessage = null;
+            _allTypes = await Catalog.GetTypesAsync();
+            _allMappings = await Catalog.GetMappingsAsync();
+            _availableNamespaces = _allTypes.Select(t => t.Namespace)
+                .Concat(_allMappings.Select(m => m.Namespace))
+                .Where(ns => !string.IsNullOrWhiteSpace(ns))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(ns => ns, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            _sourceNamespace = InitialSourceNamespace?.Trim() ?? string.Empty;
+            _targetNamespace = string.Empty;
+            _selectedQuickNs = _availableNamespaces.Contains(_sourceNamespace, StringComparer.OrdinalIgnoreCase)
+                ? _sourceNamespace
+                : string.Empty;
+            _matchMode = NamespaceMatchMode.Prefix;
+            _includeMappings = false;
+            _skipColliding = false;
+            _selectedKeys = null;
+            RecomputePlan(resetSelection: true);
+        }
+        else if (!IsOpen && _wasOpen)
+        {
+            _wasOpen = false;
+        }
+    }
+
+    private void OnSourceChanged(ChangeEventArgs e)
+    {
+        _sourceNamespace = e.Value?.ToString() ?? string.Empty;
+        _selectedQuickNs = string.Empty;
+        RecomputePlan(resetSelection: true);
+    }
+
+    private void OnQuickNamespaceSelected(ChangeEventArgs e)
+    {
+        var picked = e.Value?.ToString() ?? string.Empty;
+        _selectedQuickNs = picked;
+        if (!string.IsNullOrWhiteSpace(picked))
+        {
+            _sourceNamespace = picked;
+            RecomputePlan(resetSelection: true);
+        }
+    }
+
+    private void OnTargetChanged(ChangeEventArgs e)
+    {
+        _targetNamespace = e.Value?.ToString() ?? string.Empty;
+        RecomputePlan(resetSelection: false);
+    }
+
+    private void SetMatchMode(NamespaceMatchMode mode)
+    {
+        _matchMode = mode;
+        RecomputePlan(resetSelection: true);
+    }
+
+    private void OnIncludeMappingsChanged(ChangeEventArgs e)
+    {
+        _includeMappings = (bool)(e.Value ?? false);
+        RecomputePlan(resetSelection: true);
+    }
+
+    private void OnSkipCollidingChanged(ChangeEventArgs e)
+    {
+        _skipColliding = (bool)(e.Value ?? false);
+        RecomputePlan(resetSelection: false);
+    }
+
+    private void ToggleCandidate(string key, bool selected)
+    {
+        _selectedKeys ??= _plan.Candidates.Select(c => c.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (selected) _selectedKeys.Add(key);
+        else _selectedKeys.Remove(key);
+        RecomputePlan(resetSelection: false);
+    }
+
+    private void ToggleAll(bool selectAll)
+    {
+        _selectedKeys = selectAll
+            ? _plan.Candidates.Select(c => c.Key).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        RecomputePlan(resetSelection: false);
+    }
+
+    private void RecomputePlan(bool resetSelection)
+    {
+        if (resetSelection)
+        {
+            _selectedKeys = null;
+        }
+
+        _plan = NamespaceBulkRenamer.BuildPlan(
+            _allTypes,
+            _allMappings,
+            _sourceNamespace,
+            _targetNamespace,
+            _matchMode,
+            _includeMappings,
+            _selectedKeys,
+            _skipColliding);
+
+        if (resetSelection)
+        {
+            _selectedKeys = _plan.Candidates.Select(c => c.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    private async Task ApplyRenameAsync()
+    {
+        if (_isApplying || !_plan.CanApply) return;
+        _isApplying = true;
+        _errorMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            await Catalog.BulkRenameNamespacesAsync(_plan.TypesToRename, _plan.MappingsToRename);
+            var parts = new List<string>();
+            if (_plan.TypesToRename.Count > 0) parts.Add($"{_plan.TypesToRename.Count} type(s)");
+            if (_plan.MappingsToRename.Count > 0) parts.Add($"{_plan.MappingsToRename.Count} mapping(s)");
+            var summary = $"Renamed namespace for {string.Join(" and ", parts)}.";
+
+            _wasOpen = false;
+            await OnClose.InvokeAsync();
+            await OnRenamed.InvokeAsync(summary);
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Failed to rename namespaces: {ex.Message}";
+        }
+        finally
+        {
+            _isApplying = false;
+        }
+    }
+
+    private Task OnBackdropClickAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(_sourceNamespace) || !string.IsNullOrWhiteSpace(_targetNamespace))
+        {
+            return Task.CompletedTask;
+        }
+        return CloseAsync();
+    }
+
+    private async Task CloseAsync()
+    {
+        if (_isApplying) return;
+        _wasOpen = false;
+        await OnClose.InvokeAsync();
+    }
+}

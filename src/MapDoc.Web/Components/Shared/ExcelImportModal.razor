@@ -8,7 +8,7 @@
           _resolution.MappingsToCreate.Count + _resolution.MappingsToUpdate.Count
         : 0;
 
-    <div class="modal-backdrop" @onclick="RequestCloseAsync">
+    <div class="modal-backdrop" @onclick="OnBackdropClickAsync">
         <div class="modal-panel" style="max-width:980px;" @onclick:stopPropagation="true">
             <div class="modal-header">
                 <span>Import Types &amp; Transformations from Excel (.xlsx)</span>
@@ -16,10 +16,14 @@
             </div>
 
             <div class="modal-body">
-                <div style="display:flex; justify-content:space-between; align-items:flex-end; gap:12px; flex-wrap:wrap;">
-                    <div style="flex:1; min-width:260px;">
-                        <label class="field-label">Upload .xlsx Workbook (MapDoc export or hand-authored spreadsheet)</label>
-                        <InputFile OnChange="OnFileSelectedAsync" accept=".xlsx" disabled="@busy" />
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+                    <div style="flex:1; min-width:280px;">
+                        <FileDropZone Accept=".xlsx"
+                                      Multiple="false"
+                                      Disabled="@busy"
+                                      OnFilesSelected="OnFileSelectedAsync"
+                                      Prompt="Drag &amp; drop an .xlsx workbook here, or click to browse"
+                                      Hint="Supports full MapDoc exports and hand-authored Excel sheets (up to 32 MB)" />
                     </div>
                     <a href="/api/export/template/xlsx" target="_blank" class="btn btn-sm" title="Download starter .xlsx template with sample Types, Enums, and Mappings">
                         Download Blank .xlsx Template
@@ -458,6 +462,12 @@
         {
             _expandedMappingKeys.Remove(key);
         }
+    }
+
+    private async Task OnBackdropClickAsync()
+    {
+        if (_workbook is { Success: true }) return;
+        await RequestCloseAsync();
     }
 
     private async Task RequestCloseAsync()

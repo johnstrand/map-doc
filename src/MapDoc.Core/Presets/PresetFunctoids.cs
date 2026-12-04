@@ -502,14 +502,14 @@ public static class PresetFunctoids
                 Name = "Constant",
                 Category = FunctoidCategory.Generators,
                 Symbol = "K",
-                Description = "Outputs a constant scalar value configured on the functoid (0 inputs).",
+                Description = "Outputs a constant scalar or catalog Enum value configured on the functoid (0 inputs).",
                 Inputs = [],
                 OutputType = PortTypeSpec.Of(TypeDescriptor.ScalarString()),
                 OutputInference = OutputInferenceRule.FromConstantConfig,
                 ConfigParams =
                 [
-                    new() { Key = "value", Label = "Constant Value", Placeholder = "USD", DefaultValue = "", Description = "Literal value emitted by this functoid.", IsRequired = true },
-                    new() { Key = "type", Label = "Scalar Type", Placeholder = "string | int32 | decimal | boolean | uuid | date | datetime", DefaultValue = "string", Description = "Output scalar type (string, int32, int64, double, decimal, boolean, uuid, date, datetime)." }
+                    new() { Key = "value", Label = "Constant Value", Placeholder = "USD", DefaultValue = "", Description = "Literal scalar value or Enum member name(s) emitted by this functoid.", IsRequired = true },
+                    new() { Key = "type", Label = "Constant Type", Placeholder = "string | int32 | decimal | boolean | uuid | date | datetime | enum", DefaultValue = "string", Description = "Output scalar type or catalog Enum reference." }
                 ]
             },
             new()

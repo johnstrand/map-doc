@@ -1075,3 +1075,41 @@ g[data-clamped="true"] .wire-line {
     justify-content: flex-end;
     gap: 8px;
 }
+
+/* ==================== FILE DROP ZONE ==================== */
+
+.file-dropzone {
+    position: relative;
+    border: 2px dashed var(--border-strong);
+    border-radius: 10px;
+    background: var(--bg-app);
+    padding: 16px 14px;
+    text-align: center;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+    cursor: pointer;
+}
+
+.file-dropzone:hover:not(.disabled),
+.file-dropzone.drag-over:not(.disabled) {
+    border-color: var(--accent);
+    background: rgba(59, 130, 246, 0.08);
+}
+
+.file-dropzone.disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.file-dropzone-input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: pointer;
+    z-index: 2;
+}
+
+.file-dropzone.disabled .file-dropzone-input {
+    cursor: not-allowed;
+}

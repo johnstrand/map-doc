@@ -1,13 +1,16 @@
 @page "/functoids"
 @inject CatalogService Catalog
+@inject NavigationManager Nav
 
 <PageTitle>Functoids — MapDoc</PageTitle>
+
+<NavigationLock ConfirmExternalNavigation="@IsFunctoidDirty" OnBeforeInternalNavigation="OnBeforeInternalNavigation" />
 
 <div class="workbench-split">
     <!-- LEFT LIST -->
     <aside class="workbench-sidebar">
         <div class="workbench-sidebar-header">
-            <button type="button" class="btn btn-primary btn-sm" @onclick="CreateNewCustomFunctoid">+ New Custom Functoid</button>
+            <button type="button" class="btn btn-primary btn-sm" @onclick="RequestCreateNewCustomFunctoidAsync">+ New Custom Functoid</button>
             <input class="input input-sm" placeholder="Search functoids..." @bind="_search" @bind:event="oninput" />
 
             <div style="display:flex; gap:4px; flex-wrap:wrap;">
@@ -22,7 +25,7 @@
         <div class="workbench-list">
             @foreach (var f in FilteredFunctoids)
             {
-                <div class="list-item @(_selected?.Id == f.Id ? "selected" : "")" @onclick="() => SelectFunctoid(f)">
+                <div class="list-item @(_selected?.Id == f.Id ? "selected" : "")" @onclick="() => RequestSelectFunctoidAsync(f)">
                     <div style="display:flex; align-items:center; gap:8px;">
                         <span class="fn-symbol-badge">@f.Symbol</span>
                         <strong style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">@f.Name</strong>
@@ -52,7 +55,7 @@
                 <p style="color:var(--text-secondary); margin:0 0 18px;">
                     Inspect built-in conversion, string, math, logical, generator, and collection functoids, or author reusable custom functoids with 0..N inputs and 1 output.
                 </p>
-                <button type="button" class="btn btn-primary" @onclick="CreateNewCustomFunctoid">+ Define Custom Functoid</button>
+                <button type="button" class="btn btn-primary" @onclick="RequestCreateNewCustomFunctoidAsync">+ Define Custom Functoid</button>
             </div>
         }
         else if (_selected.IsPreset)
@@ -66,7 +69,7 @@
                             <span style="font-size:12px; color:var(--text-secondary);">Built-in Preset · Category: @_selected.Category</span>
                         </div>
                     </div>
-                    <button type="button" class="btn btn-sm" @onclick="CloneAsCustom">Clone as Custom Functoid</button>
+                    <button type="button" class="btn btn-sm" @onclick="RequestCloneAsCustomAsync">Clone as Custom Functoid</button>
                 </div>
 
                 <div class="card" style="margin-bottom:16px;">
@@ -130,9 +133,25 @@
         {
             <!-- CUSTOM FUNCTOID EDITOR -->
             <div style="max-width:940px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
-                    <h1 style="margin:0; font-size:20px;">@(string.IsNullOrWhiteSpace(_selected.Name) ? "New Custom Functoid" : $"Custom Functoid: {_selected.Name}")</h1>
-                    <div style="display:flex; gap:8px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:16px; flex-wrap:wrap;">
+                    <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                        <h1 style="margin:0; font-size:20px;">@(string.IsNullOrWhiteSpace(_selected.Name) ? "New Custom Functoid" : $"Custom Functoid: {_selected.Name}")</h1>
+                        @if (IsFunctoidDirty)
+                        {
+                            <span class="status-pill status-warn">Unsaved</span>
+                        }
+                        else if (_isNew)
+                        {
+                            <span class="pill pill-ns">new draft</span>
+                        }
+                    </div>
+                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                        @if (IsFunctoidDirty || _isNew)
+                        {
+                            <button type="button" class="btn btn-sm" @onclick="DiscardFunctoidChanges">
+                                @(IsFunctoidDirty ? "Discard" : "Cancel")
+                            </button>
+                        }
                         @if (!_isNew)
                         {
                             <button type="button" class="btn btn-sm btn-danger" @onclick="DeleteSelectedCustomAsync">Delete</button>
@@ -152,7 +171,7 @@
                     <div style="display:grid; grid-template-columns: 1.4fr 1fr 120px; gap:12px; margin-bottom:12px;">
                         <div>
                             <label class="field-label">Functoid Name *</label>
-                            <input class="input" placeholder="e.g. LookupTaxRate" @bind="_selected.Name" />
+                            <input class="input" placeholder="e.g. LookupTaxRate" @bind="_selected.Name" @bind:event="oninput" />
                         </div>
                         <div>
                             <label class="field-label">Category</label>
@@ -165,13 +184,13 @@
                         </div>
                         <div>
                             <label class="field-label">Badge Symbol</label>
-                            <input class="input mono" maxlength="8" placeholder="fx" @bind="_selected.Symbol" />
+                            <input class="input mono" maxlength="8" placeholder="fx" @bind="_selected.Symbol" @bind:event="oninput" />
                         </div>
                     </div>
 
                     <div>
                         <label class="field-label">Description / Transformation Logic</label>
-                        <textarea class="input" rows="2" placeholder="Document what this custom functoid computes..." @bind="_selected.Description"></textarea>
+                        <textarea class="input" rows="2" placeholder="Document what this custom functoid computes..." @bind="_selected.Description" @bind:event="oninput"></textarea>
                     </div>
                 </div>
 
@@ -197,7 +216,7 @@
                             <div style="display:grid; grid-template-columns: 1fr 1.5fr auto auto; gap:10px; align-items:start;">
                                 <div>
                                     <label class="field-label">Input #@(pinIdx + 1) Name</label>
-                                    <input class="input input-sm mono" @bind="pin.Name" />
+                                    <input class="input input-sm mono" @bind="pin.Name" @bind:event="oninput" />
                                 </div>
                                 <div>
                                     <label class="field-label">Accepted Type</label>
@@ -213,7 +232,7 @@
                                     <button type="button" class="btn btn-xs btn-danger" @onclick="() => _selected.Inputs.RemoveAt(pinIdx)">✕</button>
                                 </div>
                             </div>
-                            <input class="input input-sm" style="margin-top:6px;" placeholder="Parameter description..." @bind="pin.Description" />
+                            <input class="input input-sm" style="margin-top:6px;" placeholder="Parameter description..." @bind="pin.Description" @bind:event="oninput" />
                         </div>
                     }
 
@@ -225,7 +244,7 @@
 
                         @if (_selected.IsVariadic)
                         {
-                            <input class="input input-sm mono" style="width:130px;" placeholder="argName" @bind="_selected.VariadicInputName" />
+                            <input class="input input-sm mono" style="width:130px;" placeholder="argName" @bind="_selected.VariadicInputName" @bind:event="oninput" />
                             <PortTypeSpecEditor Spec="@EnsureVariadicSpec()" AvailableTypes="_allTypes" OnChanged="StateHasChanged" />
                         }
                     </div>
@@ -262,15 +281,15 @@
                         <div class="prop-editor-card" style="display:grid; grid-template-columns: 1fr 1fr 1fr auto auto; gap:8px; align-items:end;">
                             <div>
                                 <label class="field-label">Key</label>
-                                <input class="input input-sm mono" placeholder="format" @bind="cfg.Key" />
+                                <input class="input input-sm mono" placeholder="format" @bind="cfg.Key" @bind:event="oninput" />
                             </div>
                             <div>
                                 <label class="field-label">Label</label>
-                                <input class="input input-sm" placeholder="Format String" @bind="cfg.Label" />
+                                <input class="input input-sm" placeholder="Format String" @bind="cfg.Label" @bind:event="oninput" />
                             </div>
                             <div>
                                 <label class="field-label">Default Value</label>
-                                <input class="input input-sm" @bind="cfg.DefaultValue" />
+                                <input class="input input-sm" @bind="cfg.DefaultValue" @bind:event="oninput" />
                             </div>
                             <label style="display:inline-flex; align-items:center; gap:4px; font-size:12px; padding-bottom:5px;">
                                 <input type="checkbox" @bind="cfg.IsRequired" /> Req
@@ -284,6 +303,13 @@
     </section>
 </div>
 
+<UnsavedChangesModal IsOpen="_showUnsavedModal"
+                     ContextLabel="@($"Custom Functoid '{(string.IsNullOrWhiteSpace(_selected?.Name) ? "New Custom Functoid" : _selected!.Name)}'")"
+                     IsSaving="_isSavingBeforeLeave"
+                     OnSaveAndContinue="SaveAndContinueDirtyAsync"
+                     OnDiscard="DiscardAndContinueDirtyAsync"
+                     OnStay="StayAfterDirtyPrompt" />
+
 @code {
     private List<FunctoidDefinition> _functoids = [];
     private List<TypeDefinition> _allTypes = [];
@@ -292,9 +318,20 @@
     private FunctoidCategory? _selectedCategory;
 
     private FunctoidDefinition? _selected;
+    private FunctoidDefinition? _cleanFunctoidSnapshot;
+    private FunctoidDefinition? _previousSelectedBeforeDraft;
     private bool _isNew;
     private string? _banner;
     private bool _bannerIsError;
+
+    // Dirty navigation protection state
+    private bool _showUnsavedModal;
+    private bool _isSavingBeforeLeave;
+    private bool _suppressNavLock;
+    private Func<Task>? _pendingDirtyAction;
+
+    private bool IsFunctoidDirty => _selected is { IsPreset: false } &&
+                                    (_cleanFunctoidSnapshot is null || !DirtyStateComparer.AreFunctoidsEqual(_selected, _cleanFunctoidSnapshot));
 
     private IEnumerable<FunctoidDefinition> FilteredFunctoids => _functoids.Where(f =>
         (_selectedCategory is null || f.Category == _selectedCategory) &&
@@ -305,7 +342,11 @@
     protected override async Task OnInitializedAsync()
     {
         await ReloadAsync();
-        _selected = _functoids.FirstOrDefault(f => !f.IsPreset) ?? _functoids.FirstOrDefault();
+        var initial = _functoids.FirstOrDefault(f => !f.IsPreset) ?? _functoids.FirstOrDefault();
+        if (initial is not null)
+        {
+            ApplySelectFunctoid(initial);
+        }
     }
 
     private async Task ReloadAsync()
@@ -315,15 +356,38 @@
         _typeNames = _allTypes.ToDictionary(t => t.Id, t => t.Name);
     }
 
-    private void SelectFunctoid(FunctoidDefinition f)
+    private Task RequestSelectFunctoidAsync(FunctoidDefinition f)
+    {
+        if (_selected is not null && !_isNew && _selected.Id == f.Id)
+        {
+            return Task.CompletedTask;
+        }
+
+        return RunWithDirtyCheckAsync(() =>
+        {
+            ApplySelectFunctoid(f);
+            return Task.CompletedTask;
+        });
+    }
+
+    private void ApplySelectFunctoid(FunctoidDefinition f)
     {
         _banner = null;
         _isNew = false;
         _selected = CloneFunctoid(f);
+        _cleanFunctoidSnapshot = _selected.IsPreset ? null : CloneFunctoid(_selected);
     }
 
-    private void CreateNewCustomFunctoid()
+    private Task RequestCreateNewCustomFunctoidAsync() =>
+        RunWithDirtyCheckAsync(() =>
+        {
+            ApplyCreateNewCustomFunctoid();
+            return Task.CompletedTask;
+        });
+
+    private void ApplyCreateNewCustomFunctoid()
     {
+        _previousSelectedBeforeDraft = _isNew ? _previousSelectedBeforeDraft : (_selected is null ? null : CloneFunctoid(_selected));
         _banner = null;
         _isNew = true;
         _selected = new FunctoidDefinition
@@ -339,11 +403,20 @@
             ],
             OutputType = PortTypeSpec.Of(TypeDescriptor.ScalarString())
         };
+        _cleanFunctoidSnapshot = CloneFunctoid(_selected);
     }
 
-    private void CloneAsCustom()
+    private Task RequestCloneAsCustomAsync() =>
+        RunWithDirtyCheckAsync(() =>
+        {
+            ApplyCloneAsCustom();
+            return Task.CompletedTask;
+        });
+
+    private void ApplyCloneAsCustom()
     {
         if (_selected is null) return;
+        _previousSelectedBeforeDraft = _isNew ? _previousSelectedBeforeDraft : CloneFunctoid(_selected);
         var clone = CloneFunctoid(_selected);
         clone.Id = Guid.NewGuid();
         clone.IsPreset = false;
@@ -351,9 +424,124 @@
         clone.Name = $"{_selected.Name}Custom";
         clone.Category = FunctoidCategory.Custom;
         _selected = clone;
+        _cleanFunctoidSnapshot = null; // Cloned preset is immediately dirty until saved or discarded
         _isNew = true;
         _banner = "Cloned preset into a new editable custom functoid draft.";
         _bannerIsError = false;
+    }
+
+    private void DiscardFunctoidChanges()
+    {
+        _banner = null;
+        if (_isNew)
+        {
+            var restore = _previousSelectedBeforeDraft is not null
+                ? _functoids.FirstOrDefault(f => f.Id == _previousSelectedBeforeDraft.Id)
+                : null;
+            restore ??= _functoids.FirstOrDefault(f => !f.IsPreset) ?? _functoids.FirstOrDefault();
+            _previousSelectedBeforeDraft = null;
+            _isNew = false;
+            if (restore is not null)
+            {
+                ApplySelectFunctoid(restore);
+            }
+            else
+            {
+                _selected = null;
+                _cleanFunctoidSnapshot = null;
+            }
+            return;
+        }
+
+        if (_cleanFunctoidSnapshot is not null)
+        {
+            _selected = CloneFunctoid(_cleanFunctoidSnapshot);
+        }
+    }
+
+    private Task RunWithDirtyCheckAsync(Func<Task> action)
+    {
+        if (!IsFunctoidDirty)
+        {
+            return action();
+        }
+
+        _pendingDirtyAction = action;
+        _showUnsavedModal = true;
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    private void OnBeforeInternalNavigation(LocationChangingContext ctx)
+    {
+        if (_suppressNavLock)
+        {
+            _suppressNavLock = false;
+            return;
+        }
+
+        if (!IsFunctoidDirty)
+        {
+            return;
+        }
+
+        ctx.PreventNavigation();
+        var target = ctx.TargetLocation;
+        _pendingDirtyAction = () =>
+        {
+            _suppressNavLock = true;
+            Nav.NavigateTo(target);
+            return Task.CompletedTask;
+        };
+        _showUnsavedModal = true;
+        StateHasChanged();
+    }
+
+    private async Task SaveAndContinueDirtyAsync()
+    {
+        if (_isSavingBeforeLeave) return;
+        _isSavingBeforeLeave = true;
+        StateHasChanged();
+
+        try
+        {
+            var savedOk = await TrySaveSelectedCustomAsync();
+            _showUnsavedModal = false;
+            if (!savedOk)
+            {
+                _pendingDirtyAction = null;
+                return;
+            }
+
+            var next = _pendingDirtyAction;
+            _pendingDirtyAction = null;
+            if (next is not null)
+            {
+                await next();
+            }
+        }
+        finally
+        {
+            _isSavingBeforeLeave = false;
+        }
+    }
+
+    private async Task DiscardAndContinueDirtyAsync()
+    {
+        _showUnsavedModal = false;
+        DiscardFunctoidChanges();
+        var next = _pendingDirtyAction;
+        _pendingDirtyAction = null;
+        if (next is not null)
+        {
+            await next();
+        }
+    }
+
+    private void StayAfterDirtyPrompt()
+    {
+        _showUnsavedModal = false;
+        _pendingDirtyAction = null;
     }
 
     private void AddInputPin()
@@ -383,22 +571,27 @@
         return _selected.VariadicInputType;
     }
 
-    private async Task SaveSelectedCustomAsync()
+    private async Task SaveSelectedCustomAsync() => await TrySaveSelectedCustomAsync();
+
+    private async Task<bool> TrySaveSelectedCustomAsync()
     {
-        if (_selected is null) return;
+        if (_selected is null) return false;
         if (string.IsNullOrWhiteSpace(_selected.Name))
         {
             _banner = "Functoid Name is required.";
             _bannerIsError = true;
-            return;
+            return false;
         }
 
         var saved = await Catalog.SaveCustomFunctoidAsync(_selected);
         await ReloadAsync();
         _selected = CloneFunctoid(saved);
+        _cleanFunctoidSnapshot = CloneFunctoid(saved);
+        _previousSelectedBeforeDraft = null;
         _isNew = false;
         _banner = $"Saved custom functoid '{saved.Name}'.";
         _bannerIsError = false;
+        return true;
     }
 
     private async Task DeleteSelectedCustomAsync()
@@ -413,8 +606,18 @@
         }
 
         await ReloadAsync();
-        _selected = _functoids.FirstOrDefault();
+        _isNew = false;
         _banner = null;
+        var next = _functoids.FirstOrDefault();
+        if (next is not null)
+        {
+            ApplySelectFunctoid(next);
+        }
+        else
+        {
+            _selected = null;
+            _cleanFunctoidSnapshot = null;
+        }
     }
 
     private string FormatSignatureSummary(FunctoidDefinition f)
