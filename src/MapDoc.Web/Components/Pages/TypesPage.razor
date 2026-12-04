@@ -1,5 +1,6 @@
 @page "/types"
 @page "/types/{TypeId:guid}"
+@implements IDisposable
 @inject CatalogService Catalog
 @inject NavigationManager Nav
 
@@ -9,10 +10,11 @@
     <!-- LEFT SIDEBAR -->
     <aside class="workbench-sidebar">
         <div class="workbench-sidebar-header">
-            <div style="display:flex; gap:6px;">
-                <button type="button" class="btn btn-primary btn-sm" style="flex:1;" @onclick="CreateNewType">+ New Type</button>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+                <button type="button" class="btn btn-primary btn-sm" @onclick="CreateNewType">+ New Type</button>
                 <button type="button" class="btn btn-sm" @onclick="CreateNewEnum">+ New Enum</button>
                 <button type="button" class="btn btn-sm" @onclick="OpenImportModal" title="Derive Types from JSON, C#, TypeScript, SQL, Python, Go, XML, GraphQL, Java, or Protobuf">Import Code</button>
+                <button type="button" class="btn btn-sm" @onclick="OpenBinaryImportModal" title="Inspect and import types & enums from .NET assemblies (.dll, .exe, .nupkg, .zip)">Import .NET</button>
             </div>
 
             <input class="input input-sm" placeholder="Search types, namespaces, tags..." @bind="_search" @bind:event="oninput" />
@@ -67,10 +69,11 @@
                 <p style="color:var(--text-secondary); margin:0 0 18px;">
                     Define scalar properties with rich subtypes, nested arrays, and complex or self-referential object references.
                 </p>
-                <div style="display:flex; justify-content:center; gap:10px;">
+                <div style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap;">
                     <button type="button" class="btn btn-primary" @onclick="CreateNewType">+ Create Type</button>
                     <button type="button" class="btn" @onclick="CreateNewEnum">+ Create Enum</button>
                     <button type="button" class="btn" @onclick="OpenImportModal">Import from Code / Schema</button>
+                    <button type="button" class="btn" @onclick="OpenBinaryImportModal">Import .NET Binary</button>
                 </div>
             </div>
         }
@@ -464,6 +467,294 @@
     </div>
 }
 
+<!-- IMPORT FROM .NET BINARY MODAL -->
+@if (_showBinaryImportModal)
+{
+    var busyBinary = _isImportingBinary || _isLoadingBinaryFiles;
+    var filteredBinaryTypes = FilteredBinaryTypes.ToList();
+    var autoIncludedKeys = _binarySelectionResult is { Success: true }
+        ? _binarySelectionResult.Items.Where(i => !i.IsExplicitlySelected).Select(i => i.Key).ToHashSet(StringComparer.OrdinalIgnoreCase)
+        : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    var existingCatalogSet = _allTypes
+        .Select(t => (Ns: t.Namespace, Name: t.Name, Kind: t.Kind))
+        .ToHashSet();
+    var importCommitCount = _binarySelectionResult is { Success: true }
+        ? _binarySelectionResult.TypesToCreate.Count + _binarySelectionResult.TypesToUpdate.Count
+        : 0;
+
+    <div class="modal-backdrop" @onclick="CloseBinaryImportModal">
+        <div class="modal-panel" style="max-width:980px;" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <span>Import Types from .NET Assembly / Package</span>
+                <button type="button" class="btn btn-xs btn-ghost" disabled="@busyBinary" @onclick="CloseBinaryImportModal">✕</button>
+            </div>
+            <div class="modal-body">
+                <div>
+                    <label class="field-label">Upload .NET Assemblies (.dll, .exe), XML Docs (.xml), or Packages (.nupkg, .zip)</label>
+                    <InputFile OnChange="OnBinaryFilesSelectedAsync" multiple accept=".dll,.exe,.xml,.zip,.nupkg" disabled="@busyBinary" />
+                    <div style="font-size:11.5px; color:var(--text-muted); margin-top:4px;">
+                        Reads raw .NET metadata without executing code. Missing referenced assemblies never block inspection — dependent types across uploaded binaries and matching catalog types resolve automatically.
+                    </div>
+                </div>
+
+                @if (_isLoadingBinaryFiles)
+                {
+                    <div style="padding:8px 10px; border-radius:6px; background:var(--bg-elevated); font-size:12.5px;">
+                        Inspecting uploaded .NET metadata...
+                    </div>
+                }
+
+                @if (!string.IsNullOrWhiteSpace(_binaryLoadError))
+                {
+                    <div style="padding:8px 10px; border-radius:6px; background:var(--err-soft); color:var(--err); font-size:12.5px;">
+                        @_binaryLoadError
+                    </div>
+                }
+
+                @if (_binaryWorkspace is { Success: true })
+                {
+                    <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                        @foreach (var asm in _binaryWorkspace.Assemblies)
+                        {
+                            <span class="status-pill status-ok" title="@asm.FileName">
+                                @asm.AssemblyName v@(asm.Version) · @asm.TargetFramework · @asm.PublicTypeCount/@asm.TotalTypeCount types@(asm.HasXmlDocs ? " · XML docs" : "")
+                            </span>
+                        }
+                    </div>
+
+                    @if (_binaryWorkspace.LoadWarnings.Count > 0)
+                    {
+                        <div style="padding:8px 10px; border-radius:6px; background:var(--warn-soft); color:var(--warn); font-size:12px;">
+                            <strong>Upload Notes (@_binaryWorkspace.LoadWarnings.Count):</strong>
+                            <ul style="margin:4px 0 0 18px; padding:0;">
+                                @foreach (var lw in _binaryWorkspace.LoadWarnings)
+                                {
+                                    <li>@lw</li>
+                                }
+                            </ul>
+                        </div>
+                    }
+
+                    <!-- Options Bar -->
+                    <div class="card" style="padding:10px 12px; display:flex; gap:14px; flex-wrap:wrap; align-items:center; justify-content:space-between;">
+                        <div style="display:flex; gap:14px; flex-wrap:wrap; align-items:center;">
+                            <label style="display:inline-flex; align-items:center; gap:5px; font-size:12px; cursor:pointer;">
+                                <input type="checkbox" checked="@_binaryOptions.IncludeInternalTypes" disabled="@busyBinary" @onchange="OnBinaryIncludeInternalChanged" />
+                                <span>Include internal types</span>
+                            </label>
+                            <label style="display:inline-flex; align-items:center; gap:5px; font-size:12px; cursor:pointer;">
+                                <input type="checkbox" checked="@_binaryOptions.IncludePublicFields" disabled="@busyBinary" @onchange="OnBinaryIncludePublicFieldsChanged" />
+                                <span>Include public fields</span>
+                            </label>
+                            <label style="display:inline-flex; align-items:center; gap:5px; font-size:12px; cursor:pointer;">
+                                <input type="checkbox" checked="@_binaryOptions.RespectJsonAttributes" disabled="@busyBinary" @onchange="OnBinaryRespectJsonChanged" />
+                                <span>Respect JSON attributes</span>
+                            </label>
+                            <label style="display:inline-flex; align-items:center; gap:5px; font-size:12px; cursor:pointer;">
+                                <input type="checkbox" checked="@_binaryOptions.UpdateExistingTypes" disabled="@busyBinary" @onchange="OnBinaryUpdateExistingChanged" />
+                                <span>Update existing catalog types in-place</span>
+                            </label>
+                        </div>
+                        <div style="min-width:210px;">
+                            <input class="input input-sm" placeholder="Namespace override (optional)" value="@_binaryOptions.TargetNamespace" disabled="@busyBinary" @oninput="OnBinaryTargetNamespaceChanged" />
+                        </div>
+                    </div>
+
+                    <!-- Two-pane Selection + Dependency Preview -->
+                    <div style="display:grid; grid-template-columns:1fr 1.15fr; gap:12px; min-height:320px;">
+                        <!-- Left Pane: Discoverable Types -->
+                        <div style="display:flex; flex-direction:column; gap:8px; min-height:0; border:1px solid var(--border-subtle); border-radius:6px; padding:10px; background:var(--bg-app);">
+                            <div style="display:flex; gap:6px;">
+                                <input class="input input-sm" style="flex:1;" placeholder="Search types or namespaces..." @bind="_binarySearch" @bind:event="oninput" />
+                                <select class="input input-sm" style="max-width:160px;" @bind="_binaryNsFilter">
+                                    <option value="">All namespaces</option>
+                                    @foreach (var ns in _binaryNamespaces)
+                                    {
+                                        <option value="@ns">@ns</option>
+                                    }
+                                </select>
+                            </div>
+                            <div style="display:flex; justify-content:space-between; align-items:center; font-size:11.5px; color:var(--text-secondary);">
+                                <span>@filteredBinaryTypes.Count of @_binaryDiscoverableTypes.Count type(s) · @_selectedBinaryKeys.Count selected</span>
+                                <div style="display:flex; gap:6px;">
+                                    <button type="button" class="btn btn-xs" disabled="@(busyBinary || filteredBinaryTypes.Count == 0)" @onclick="() => SelectVisibleBinaryTypes(filteredBinaryTypes)">Select Visible</button>
+                                    <button type="button" class="btn btn-xs btn-ghost" disabled="@(busyBinary || _selectedBinaryKeys.Count == 0)" @onclick="ClearBinarySelections">Clear</button>
+                                </div>
+                            </div>
+                            <div style="flex:1; max-height:300px; overflow-y:auto; display:flex; flex-direction:column; gap:4px;">
+                                @if (filteredBinaryTypes.Count == 0)
+                                {
+                                    <div style="padding:18px; text-align:center; color:var(--text-muted); font-size:12px;">
+                                        No types match the current filter.
+                                    </div>
+                                }
+                                else
+                                {
+                                    @foreach (var dt in filteredBinaryTypes)
+                                    {
+                                        var isChecked = _selectedBinaryKeys.Contains(dt.Key);
+                                        var isAutoIncluded = !isChecked && autoIncludedKeys.Contains(dt.Key);
+                                        var effectiveNs = string.IsNullOrWhiteSpace(_binaryOptions.TargetNamespace) ? dt.Namespace : _binaryOptions.TargetNamespace.Trim();
+                                        var existsInCatalog = existingCatalogSet.Contains((effectiveNs, dt.Name, dt.Kind));
+
+                                        <label style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 8px; border-radius:6px; border:1px solid @(isChecked ? "var(--accent)" : "var(--border-subtle)"); background:var(--bg-surface); cursor:pointer;">
+                                            <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
+                                                <input type="checkbox" checked="@isChecked" disabled="@busyBinary" @onchange="e => ToggleBinaryTypeSelection(dt.Key, (bool)(e.Value ?? false))" />
+                                                <div style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                                                    @if (!string.IsNullOrWhiteSpace(dt.Namespace))
+                                                    {
+                                                        <span class="pill pill-ns" style="margin-right:4px;">@dt.Namespace</span>
+                                                    }
+                                                    @if (dt.Kind == TypeDefinitionKind.Enum)
+                                                    {
+                                                        <span class="pill pill-Enum" style="margin-right:4px;">enum</span>
+                                                    }
+                                                    @if (!dt.IsPublic)
+                                                    {
+                                                        <span class="pill" style="margin-right:4px;">internal</span>
+                                                    }
+                                                    <strong>@dt.Name</strong>
+                                                </div>
+                                            </div>
+                                            <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
+                                                @if (isAutoIncluded)
+                                                {
+                                                    <span class="pill pill-Object">auto-included</span>
+                                                }
+                                                @if (existsInCatalog)
+                                                {
+                                                    <span class="pill">in catalog</span>
+                                                }
+                                                <span style="font-size:11px; color:var(--text-muted);">@dt.MemberCount</span>
+                                            </div>
+                                        </label>
+                                    }
+                                }
+                            </div>
+                        </div>
+
+                        <!-- Right Pane: Dependency & Collision Preview -->
+                        <div style="display:flex; flex-direction:column; gap:8px; min-height:0; border:1px solid var(--border-subtle); border-radius:6px; padding:10px; background:var(--bg-app);">
+                            @if (_selectedBinaryKeys.Count == 0 || _binarySelectionResult is null)
+                            {
+                                <div style="padding:36px 16px; text-align:center; color:var(--text-secondary); font-size:12.5px;">
+                                    Select one or more types on the left to preview resolved properties, enum values, transitive dependencies, and any missing-assembly warnings.
+                                </div>
+                            }
+                            else if (!_binarySelectionResult.Success)
+                            {
+                                <div style="padding:8px 10px; border-radius:6px; background:var(--err-soft); color:var(--err); font-size:12.5px;">
+                                    @_binarySelectionResult.ErrorMessage
+                                </div>
+                            }
+                            else
+                            {
+                                var previewTypeNames = BuildBinaryPreviewTypeNames(_binarySelectionResult.Items);
+                                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; font-size:11.5px;">
+                                    <span class="status-pill status-ok">@_binarySelectionResult.TypesToCreate.Count to create</span>
+                                    @if (_binarySelectionResult.TypesToUpdate.Count > 0)
+                                    {
+                                        <span class="status-pill status-ok">@_binarySelectionResult.TypesToUpdate.Count to update</span>
+                                    }
+                                    @if (_binarySelectionResult.ReusedCatalogTypes.Count > 0)
+                                    {
+                                        <span class="pill">@_binarySelectionResult.ReusedCatalogTypes.Count reused from catalog</span>
+                                    }
+                                    @if (_binarySelectionResult.Warnings.Count > 0)
+                                    {
+                                        <span class="status-pill" style="background:var(--warn-soft); color:var(--warn);">@_binarySelectionResult.Warnings.Count warning(s)</span>
+                                    }
+                                </div>
+
+                                @if (_binarySelectionResult.Warnings.Count > 0)
+                                {
+                                    <div style="padding:8px 10px; border-radius:6px; background:var(--warn-soft); color:var(--warn); font-size:11.5px; max-height:95px; overflow-y:auto;">
+                                        <strong>Missing / Unresolved Notes (@_binarySelectionResult.Warnings.Count):</strong>
+                                        <ul style="margin:4px 0 0 18px; padding:0;">
+                                            @foreach (var w in _binarySelectionResult.Warnings)
+                                            {
+                                                <li>@w</li>
+                                            }
+                                        </ul>
+                                    </div>
+                                }
+
+                                <div style="flex:1; max-height:280px; overflow-y:auto;">
+                                    @foreach (var item in _binarySelectionResult.Items)
+                                    {
+                                        var gt = item.Type;
+                                        <div style="margin-bottom:10px; padding-bottom:8px; border-bottom:1px solid var(--border-subtle);">
+                                            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                                @if (gt.IsEnum)
+                                                {
+                                                    <span class="pill pill-Enum">enum@(gt.IsFlagsEnum ? " flags" : "")</span>
+                                                }
+                                                <strong>@gt.QualifiedName</strong>
+                                                <span style="color:var(--text-secondary); font-size:11.5px;">(@(gt.IsEnum ? $"{gt.EnumMembers.Count} values" : $"{gt.Properties.Count} properties"))</span>
+                                                @switch (item.Status)
+                                                {
+                                                    case DotNetResolvedItemStatus.CreateNew:
+                                                        <span class="pill pill-Boolean">new</span>
+                                                        break;
+                                                    case DotNetResolvedItemStatus.UpdateExisting:
+                                                        <span class="pill pill-Number">update</span>
+                                                        break;
+                                                    case DotNetResolvedItemStatus.ReuseExisting:
+                                                        <span class="pill">reused</span>
+                                                        break;
+                                                }
+                                                @if (!item.IsExplicitlySelected)
+                                                {
+                                                    <span class="pill pill-Object">dependency</span>
+                                                }
+                                            </div>
+                                            @if (!string.IsNullOrWhiteSpace(gt.Description))
+                                            {
+                                                <div style="color:var(--text-muted); font-size:11.5px; margin-top:2px;">@gt.Description</div>
+                                            }
+                                            <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:4px;">
+                                                @if (gt.IsEnum)
+                                                {
+                                                    @foreach (var em in gt.EnumMembers)
+                                                    {
+                                                        <span class="pill pill-Enum" title="@em.Description">@em.Name = @em.Value</span>
+                                                    }
+                                                }
+                                                else
+                                                {
+                                                    @foreach (var gp in gt.Properties)
+                                                    {
+                                                        var suffix = (gp.IsNullable || gp.IsOptional) ? "?" : "";
+                                                        <span class="pill pill-@gp.Type.BaseKind" title="@gp.Description">@gp.Name@suffix: @gp.Type.FormatBadge(previewTypeNames)</span>
+                                                    }
+                                                }
+                                            </div>
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+            <div class="modal-footer" style="justify-content:space-between; align-items:center; gap:10px;">
+                <div style="font-size:11.5px; color:var(--text-secondary);">
+                    @if (_selectedBinaryKeys.Count > 0 && _binarySelectionResult is { Success: true } && importCommitCount == 0)
+                    {
+                        <span>All selected types already exist in the catalog. Enable <strong>Update existing catalog types in-place</strong> to refresh them.</span>
+                    }
+                </div>
+                <div style="display:flex; gap:8px;">
+                    <button type="button" class="btn" disabled="@busyBinary" @onclick="CloseBinaryImportModal">Cancel</button>
+                    <button type="button" class="btn btn-primary" disabled="@(busyBinary || importCommitCount == 0)" @onclick="CommitBinaryImportAsync">
+                        @(_isImportingBinary ? "Importing..." : (importCommitCount > 0 ? $"Import ({importCommitCount}) into Catalog" : "Import into Catalog"))
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
 @code {
     [Parameter] public Guid? TypeId { get; set; }
 
@@ -506,6 +797,26 @@
     private string _importNamespace = string.Empty;
     private string _importCodeText = string.Empty;
     private CodeImportResult? _importPreview;
+
+    // .NET Binary import modal state
+    private bool _showBinaryImportModal;
+    private bool _isLoadingBinaryFiles;
+    private bool _isImportingBinary;
+    private string? _binaryLoadError;
+    private DotNetAssemblyWorkspace? _binaryWorkspace;
+    private DotNetImportOptions _binaryOptions = new();
+    private List<DotNetDiscoverableType> _binaryDiscoverableTypes = [];
+    private List<string> _binaryNamespaces = [];
+    private string _binarySearch = string.Empty;
+    private string _binaryNsFilter = string.Empty;
+    private HashSet<string> _selectedBinaryKeys = new(StringComparer.OrdinalIgnoreCase);
+    private DotNetImportSelectionResult? _binarySelectionResult;
+
+    private IEnumerable<DotNetDiscoverableType> FilteredBinaryTypes => _binaryDiscoverableTypes.Where(t =>
+        (string.IsNullOrEmpty(_binaryNsFilter) || string.Equals(t.Namespace, _binaryNsFilter, StringComparison.OrdinalIgnoreCase)) &&
+        (string.IsNullOrWhiteSpace(_binarySearch) ||
+         t.Name.Contains(_binarySearch, StringComparison.OrdinalIgnoreCase) ||
+         t.Namespace.Contains(_binarySearch, StringComparison.OrdinalIgnoreCase)));
 
     private IEnumerable<TypeDefinition> FilteredTypes => _allTypes.Where(t =>
         (string.IsNullOrEmpty(_selectedNamespace) || string.Equals(t.Namespace, _selectedNamespace, StringComparison.OrdinalIgnoreCase)) &&
@@ -888,11 +1199,257 @@
         }
     }
 
+    private void OpenBinaryImportModal()
+    {
+        ResetBinaryImportState();
+        _showBinaryImportModal = true;
+    }
+
+    private void CloseBinaryImportModal()
+    {
+        if (_isImportingBinary || _isLoadingBinaryFiles) return;
+        _showBinaryImportModal = false;
+        ResetBinaryImportState();
+    }
+
+    private void ResetBinaryImportState()
+    {
+        _binaryWorkspace?.Dispose();
+        _binaryWorkspace = null;
+        _binaryLoadError = null;
+        _binaryOptions = new DotNetImportOptions
+        {
+            ExistingCatalogTypes = _allTypes
+        };
+        _binaryDiscoverableTypes = [];
+        _binaryNamespaces = [];
+        _binarySearch = string.Empty;
+        _binaryNsFilter = string.Empty;
+        _selectedBinaryKeys.Clear();
+        _binarySelectionResult = null;
+    }
+
+    private async Task OnBinaryFilesSelectedAsync(InputFileChangeEventArgs e)
+    {
+        if (_isImportingBinary || _isLoadingBinaryFiles) return;
+
+        _isLoadingBinaryFiles = true;
+        _binaryLoadError = null;
+        StateHasChanged();
+
+        try
+        {
+            const int maxFiles = 64;
+            const long maxBytesPerFile = 64L * 1024 * 1024;
+            var uploaded = new List<DotNetUploadedFile>();
+
+            foreach (var file in e.GetMultipleFiles(maxFiles))
+            {
+                await using var stream = file.OpenReadStream(maxAllowedSize: maxBytesPerFile);
+                using var ms = new MemoryStream();
+                await stream.CopyToAsync(ms);
+                uploaded.Add(new DotNetUploadedFile(file.Name, ms.ToArray()));
+            }
+
+            _binaryWorkspace?.Dispose();
+            _binaryWorkspace = DotNetAssemblyTypeImporter.LoadWorkspace(uploaded);
+            _selectedBinaryKeys.Clear();
+            _binarySelectionResult = null;
+            _binarySearch = string.Empty;
+            _binaryNsFilter = string.Empty;
+
+            if (!_binaryWorkspace.Success)
+            {
+                _binaryLoadError = _binaryWorkspace.ErrorMessage ?? "Could not read any managed .NET assemblies.";
+                _binaryDiscoverableTypes = [];
+                _binaryNamespaces = [];
+            }
+            else
+            {
+                RefreshBinaryDiscoveryAndPreview();
+            }
+        }
+        catch (Exception ex)
+        {
+            _binaryLoadError = $"Failed to read uploaded file(s): {ex.Message}";
+        }
+        finally
+        {
+            _isLoadingBinaryFiles = false;
+        }
+    }
+
+    private void OnBinaryIncludeInternalChanged(ChangeEventArgs e)
+    {
+        _binaryOptions.IncludeInternalTypes = (bool)(e.Value ?? false);
+        RefreshBinaryDiscoveryAndPreview();
+    }
+
+    private void OnBinaryIncludePublicFieldsChanged(ChangeEventArgs e)
+    {
+        _binaryOptions.IncludePublicFields = (bool)(e.Value ?? false);
+        RefreshBinaryDiscoveryAndPreview();
+    }
+
+    private void OnBinaryRespectJsonChanged(ChangeEventArgs e)
+    {
+        _binaryOptions.RespectJsonAttributes = (bool)(e.Value ?? true);
+        RefreshBinaryDiscoveryAndPreview();
+    }
+
+    private void OnBinaryUpdateExistingChanged(ChangeEventArgs e)
+    {
+        _binaryOptions.UpdateExistingTypes = (bool)(e.Value ?? false);
+        RefreshBinaryPreview();
+    }
+
+    private void OnBinaryTargetNamespaceChanged(ChangeEventArgs e)
+    {
+        _binaryOptions.TargetNamespace = e.Value?.ToString() ?? string.Empty;
+        RefreshBinaryPreview();
+    }
+
+    private void RefreshBinaryDiscoveryAndPreview()
+    {
+        if (_binaryWorkspace is not { Success: true }) return;
+
+        _binaryOptions.ExistingCatalogTypes = _allTypes;
+        _binaryDiscoverableTypes = _binaryWorkspace.GetDiscoverableTypes(_binaryOptions);
+        _binaryNamespaces = _binaryDiscoverableTypes
+            .Where(t => !string.IsNullOrWhiteSpace(t.Namespace))
+            .Select(t => t.Namespace)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(s => s)
+            .ToList();
+
+        if (!string.IsNullOrEmpty(_binaryNsFilter) &&
+            !_binaryNamespaces.Contains(_binaryNsFilter, StringComparer.OrdinalIgnoreCase))
+        {
+            _binaryNsFilter = string.Empty;
+        }
+
+        var availableKeys = _binaryDiscoverableTypes.Select(t => t.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _selectedBinaryKeys.IntersectWith(availableKeys);
+        RefreshBinaryPreview();
+    }
+
+    private void RefreshBinaryPreview()
+    {
+        if (_binaryWorkspace is not { Success: true } || _selectedBinaryKeys.Count == 0)
+        {
+            _binarySelectionResult = null;
+            return;
+        }
+
+        _binaryOptions.ExistingCatalogTypes = _allTypes;
+        var orderedKeys = _binaryDiscoverableTypes
+            .Where(t => _selectedBinaryKeys.Contains(t.Key))
+            .Select(t => t.Key)
+            .ToList();
+        _binarySelectionResult = _binaryWorkspace.ResolveSelection(orderedKeys, _binaryOptions);
+    }
+
+    private void ToggleBinaryTypeSelection(string key, bool isSelected)
+    {
+        if (isSelected)
+        {
+            _selectedBinaryKeys.Add(key);
+        }
+        else
+        {
+            _selectedBinaryKeys.Remove(key);
+        }
+        RefreshBinaryPreview();
+    }
+
+    private void SelectVisibleBinaryTypes(List<DotNetDiscoverableType> visible)
+    {
+        foreach (var dt in visible)
+        {
+            _selectedBinaryKeys.Add(dt.Key);
+        }
+        RefreshBinaryPreview();
+    }
+
+    private void ClearBinarySelections()
+    {
+        _selectedBinaryKeys.Clear();
+        _binarySelectionResult = null;
+    }
+
+    private Dictionary<Guid, string> BuildBinaryPreviewTypeNames(IReadOnlyList<DotNetResolvedTypeItem> items)
+    {
+        var dict = _allTypes.ToDictionary(t => t.Id, t => t.Name);
+        foreach (var item in items)
+        {
+            dict[item.Type.Id] = item.Type.Name;
+        }
+        return dict;
+    }
+
+    private async Task CommitBinaryImportAsync()
+    {
+        if (_isImportingBinary || _isLoadingBinaryFiles || _binaryWorkspace is not { Success: true }) return;
+
+        RefreshBinaryPreview();
+        if (_binarySelectionResult is not { Success: true }) return;
+
+        var createCount = _binarySelectionResult.TypesToCreate.Count;
+        var updateCount = _binarySelectionResult.TypesToUpdate.Count;
+        var reusedCount = _binarySelectionResult.ReusedCatalogTypes.Count;
+        if (createCount + updateCount == 0) return;
+
+        _isImportingBinary = true;
+        _binaryLoadError = null;
+        StateHasChanged();
+
+        try
+        {
+            await Catalog.SaveOrUpdateImportedTypesAsync(
+                _binarySelectionResult.TypesToCreate,
+                _binarySelectionResult.TypesToUpdate);
+
+            var targetId = _binarySelectionResult.TypesToCreate.FirstOrDefault()?.Id
+                           ?? _binarySelectionResult.TypesToUpdate.FirstOrDefault()?.Id
+                           ?? _binarySelectionResult.PrimaryNavigateTypeId;
+
+            await ReloadCatalogAsync();
+            _showBinaryImportModal = false;
+            ResetBinaryImportState();
+
+            _isErrorBanner = false;
+            var parts = new List<string>();
+            if (createCount > 0) parts.Add($"created {createCount}");
+            if (updateCount > 0) parts.Add($"updated {updateCount}");
+            if (reusedCount > 0) parts.Add($"reused {reusedCount}");
+            _statusBanner = $"Imported from .NET binary: {string.Join(", ", parts)} type(s).";
+
+            if (targetId.HasValue)
+            {
+                Nav.NavigateTo($"/types/{targetId.Value}");
+            }
+        }
+        catch (Exception ex)
+        {
+            _binaryLoadError = $"Failed to save imported types: {ex.Message}";
+        }
+        finally
+        {
+            _isImportingBinary = false;
+        }
+    }
+
     private string BuildSchemaPreview()
     {
         if (_editingType is null) return "{}";
         var dict = _allTypes.ToDictionary(t => t.Id);
         dict[_editingType.Id] = _editingType;
         return MappingSpecExporter.GenerateJsonSchemaPreview(_editingType, dict);
+    }
+
+    public void Dispose()
+    {
+        _binaryWorkspace?.Dispose();
+        _binaryWorkspace = null;
     }
 }

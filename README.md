@@ -10,6 +10,7 @@ A **.NET 10 Blazor** application for visually designing, validating, and documen
   - Recursive **Arrays** (arrays of formatted scalars, arrays of objects, multidimensional arrays) and **Object** references (including **self-referential** and mutually recursive schemas, plus untyped objects).
   - `Nullable` and `Optional` flags on every property.
   - **JSON & JSON Schema Importer**: Infer types (including nested child object types) from sample JSON payloads or Draft 2020-12 JSON Schemas.
+  - **.NET Assembly & Package Importer**: Upload one or more `.dll`/`.exe` assemblies, optional `.xml` doc files, or `.nupkg`/`.zip` packages; browse and select types/enums with automatic transitive dependency resolution, closed generic materialization, and graceful handling of missing referenced assemblies via pure ECMA-335 metadata inspection.
 - **Preset & Custom Functoids (`/functoids`)**:
   - 40 built-in **Preset Functoids** across Conversion (`ToString`, `ToInt32`, `ToDecimal`, `ParseDate`, `FormatDate`, ...), String (`Concat`, `Substring`, `Split`, ...), Math (`Add`, `Multiply`, `Round`, ...), Logical (`Equals`, `IfThenElse`, `ValueMapping`, `Coalesce`, ...), 0-input Generators (`Constant`, `UtcNow`, `Today`, `NewUuid`), and Collection aggregators (`Count`, `First`, `Last`, `Join`, `Sum`, `ToArray`).
   - Define reusable **Custom Functoids** with `0..N` or variadic typed/wildcard inputs, `1` output, optional literal configuration fields, and array-aggregation behavior.
