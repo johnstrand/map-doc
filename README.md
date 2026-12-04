@@ -9,8 +9,9 @@ A **.NET 10 Blazor** application for visually designing, validating, and documen
   - Base types: `string`, `boolean`, `number`, `array`, `object` with OpenAPI-grade subtypes (`uuid`, `date`, `time`, `datetime`, `duration`, `uri`, `email`, `base64`, custom formats; `int32`, `int64`, `float`, `double`, `decimal`).
   - Recursive **Arrays** (arrays of formatted scalars, arrays of objects, multidimensional arrays) and **Object** references (including **self-referential** and mutually recursive schemas, plus untyped objects).
   - `Nullable` and `Optional` flags on every property.
-  - **JSON & JSON Schema Importer**: Infer types (including nested child object types) from sample JSON payloads or Draft 2020-12 JSON Schemas.
+  - **Code & Schema Importer**: Infer types and nested schemas from sample payloads or source definitions (JSON, JSON Schema, C#, TypeScript, SQL DDL, Python, Go, XML, GraphQL, Java, Protobuf).
   - **.NET Assembly & Package Importer**: Upload one or more `.dll`/`.exe` assemblies, optional `.xml` doc files, or `.nupkg`/`.zip` packages; browse and select types/enums with automatic transitive dependency resolution, closed generic materialization, and graceful handling of missing referenced assemblies via pure ECMA-335 metadata inspection.
+  - **Structured Import Preview**: Inspect derived types in collapsible cards with structured property/enum tables, inline nested `Object`/`Object[]` tree expansion, per-type selection checkboxes, dependency warnings, and **Reuse existing** vs **Update existing in-place** collision handling.
 - **Preset & Custom Functoids (`/functoids`)**:
   - 40 built-in **Preset Functoids** across Conversion (`ToString`, `ToInt32`, `ToDecimal`, `ParseDate`, `FormatDate`, ...), String (`Concat`, `Substring`, `Split`, ...), Math (`Add`, `Multiply`, `Round`, ...), Logical (`Equals`, `IfThenElse`, `ValueMapping`, `Coalesce`, ...), 0-input Generators (`Constant`, `UtcNow`, `Today`, `NewUuid`), and Collection aggregators (`Count`, `First`, `Last`, `Join`, `Sum`, `ToArray`).
   - Define reusable **Custom Functoids** with `0..N` or variadic typed/wildcard inputs, `1` output, optional literal configuration fields, and array-aggregation behavior.
@@ -25,6 +26,7 @@ A **.NET 10 Blazor** application for visually designing, validating, and documen
     - **Error**: `Object`/`Array` ↔ `Scalar`, `Object` ↔ `Array`, incompatible named `Object` types, or functoid DAG cycles.
 - **Documentation & Catalog Export**:
   - Export transformations to **GitHub-Flavored Markdown (`.md`)** or **Printable HTML Specs**.
+  - **Excel (`.xlsx`) Import & Export**: Export single transformations, single/filtered types, or the full catalog as styled multi-sheet `.xlsx` workbooks (`Overview`, `Mappings`, `Types`, `Enums`, `Diagnostics`); download starter `.xlsx` templates; losslessly round-trip exported workbooks; or import hand-authored spreadsheets with automatic nested/array type scaffolding and functoid expression parsing.
   - Export and import portable **`.mapdoc.json`** catalog bundles.
 
 ## Running Locally (SQLite)

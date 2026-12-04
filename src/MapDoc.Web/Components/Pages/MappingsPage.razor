@@ -13,8 +13,18 @@
             </p>
         </div>
 
-        <button type="button" class="btn btn-primary" @onclick="OpenNewMappingModal">+ New Mapping</button>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="btn" @onclick="() => _showExcelImport = true">Import Excel (.xlsx)</button>
+            <button type="button" class="btn btn-primary" @onclick="OpenNewMappingModal">+ New Mapping</button>
+        </div>
     </div>
+
+    @if (!string.IsNullOrWhiteSpace(_excelBanner))
+    {
+        <div style="margin-bottom:14px; padding:9px 12px; border-radius:8px; background:var(--ok-soft); color:var(--ok); font-weight:600; font-size:12.5px;">
+            @_excelBanner
+        </div>
+    }
 
     <div style="display:flex; gap:10px; align-items:center; margin-bottom:16px; flex-wrap:wrap;">
         <input class="input input-sm" style="max-width:320px;" placeholder="Search mappings..." @bind="_search" @bind:event="oninput" />
@@ -86,6 +96,7 @@
                         </span>
 
                         <div style="display:flex; gap:6px;">
+                            <a href="/api/export/mappings/@m.Id/xlsx" target="_blank" class="btn btn-xs" title="Download Excel Workbook (.xlsx)">.XLSX</a>
                             <a href="/api/export/mappings/@m.Id/markdown" target="_blank" class="btn btn-xs" title="Download Markdown Spec">.MD</a>
                             <a href="/api/export/mappings/@m.Id/html" target="_blank" class="btn btn-xs" title="Open Printable HTML Spec">HTML</a>
                             <button type="button" class="btn btn-xs btn-danger" @onclick="() => DeleteMappingAsync(m.Id)" title="Delete mapping">✕</button>
@@ -157,6 +168,13 @@
     </div>
 }
 
+<ExcelImportModal IsOpen="_showExcelImport"
+                  DefaultImportTypes="true"
+                  DefaultImportMappings="true"
+                  DefaultNamespace="@_selectedNs"
+                  OnClose="() => _showExcelImport = false"
+                  OnImported="OnExcelImportedAsync" />
+
 @code {
     private List<MappingDefinition> _mappings = [];
     private List<TypeDefinition> _types = [];
@@ -164,8 +182,10 @@
     private List<string> _namespaces = [];
     private string _search = string.Empty;
     private string _selectedNs = string.Empty;
+    private string? _excelBanner;
 
     private bool _showCreateModal;
+    private bool _showExcelImport;
     private string _newName = string.Empty;
     private string _newNamespace = string.Empty;
     private string _newDescription = string.Empty;
@@ -234,5 +254,15 @@
     {
         await Catalog.DeleteMappingAsync(id);
         await LoadAsync();
+    }
+
+    private async Task OnExcelImportedAsync((Guid? SingleTypeId, Guid? SingleMappingId, string SummaryMessage) args)
+    {
+        _excelBanner = args.SummaryMessage;
+        await LoadAsync();
+        if (args.SingleMappingId is Guid mid)
+        {
+            Nav.NavigateTo($"/mappings/{mid}");
+        }
     }
 }

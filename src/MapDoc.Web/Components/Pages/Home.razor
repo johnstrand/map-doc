@@ -1,5 +1,6 @@
 ﻿@page "/"
 @using System.Text.Json
+@using MapDoc.Core
 @inject CatalogService Catalog
 @inject NavigationManager Nav
 
@@ -8,18 +9,30 @@
 <div class="page-wrap">
     <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:16px; flex-wrap:wrap; margin-bottom:22px;">
         <div>
-            <h1 style="margin:0; font-size:22px; font-weight:700;">Data Transformation Documentation Studio</h1>
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                <h1 style="margin:0; font-size:22px; font-weight:700;">Data Transformation Documentation Studio</h1>
+                <span class="pill pill-ns" title="Running MapDoc version @_fullVersion" style="font-size:12px;">v@_displayVersion</span>
+            </div>
             <p style="margin:5px 0 0; color:var(--text-secondary);">
                 Define schemas, wire properties and functoids on BizTalk-style grid pages, validate type compatibility, and export transformation specs.
             </p>
         </div>
 
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <a href="/api/export/catalog/xlsx" target="_blank" class="btn" title="Export full catalog (types, enums, and transformations) to Excel (.xlsx)">Export Excel (.xlsx)</a>
+            <button type="button" class="btn" @onclick="() => _showExcelImport = true">Import Excel (.xlsx)</button>
             <button type="button" class="btn" @onclick="() => _showBundleImport = true">Import Bundle (.json)</button>
             <a href="/types" class="btn">Manage Types</a>
             <a href="/mappings" class="btn btn-primary">Open Mappings →</a>
         </div>
     </div>
+
+    @if (!string.IsNullOrWhiteSpace(_excelBanner))
+    {
+        <div style="margin-bottom:14px; padding:9px 12px; border-radius:8px; background:var(--ok-soft); color:var(--ok); font-weight:600; font-size:12.5px;">
+            @_excelBanner
+        </div>
+    }
 
     @if (_summary is not null)
     {
@@ -178,7 +191,16 @@
     </div>
 }
 
+<ExcelImportModal IsOpen="_showExcelImport"
+                  DefaultImportTypes="true"
+                  DefaultImportMappings="true"
+                  OnClose="() => _showExcelImport = false"
+                  OnImported="OnExcelImportedAsync" />
+
 @code {
+    private readonly string _displayVersion = AppVersionInfo.GetDisplayVersion(typeof(Program).Assembly);
+    private readonly string _fullVersion = AppVersionInfo.GetFullVersion(typeof(Program).Assembly);
+
     private DashboardSummary? _summary;
     private List<TypeDefinition> _types = [];
     private List<MappingDefinition> _mappings = [];
@@ -187,6 +209,8 @@
     private int _totalWarnings;
 
     private bool _showBundleImport;
+    private bool _showExcelImport;
+    private string? _excelBanner;
     private string _bundleJsonText = string.Empty;
     private string? _bundleMessage;
 
@@ -254,5 +278,11 @@
         {
             _bundleMessage = $"Import error: {ex.Message}";
         }
+    }
+
+    private async Task OnExcelImportedAsync((Guid? SingleTypeId, Guid? SingleMappingId, string SummaryMessage) args)
+    {
+        _excelBanner = args.SummaryMessage;
+        await LoadAsync();
     }
 }

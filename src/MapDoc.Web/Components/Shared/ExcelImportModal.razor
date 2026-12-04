@@ -1,0 +1,519 @@
+@inject CatalogService Catalog
+
+@if (IsOpen)
+{
+    var busy = _isLoading || _isSaving;
+    var commitCount = _resolution is { Success: true }
+        ? _resolution.TypesToCreate.Count + _resolution.TypesToUpdate.Count +
+          _resolution.MappingsToCreate.Count + _resolution.MappingsToUpdate.Count
+        : 0;
+
+    <div class="modal-backdrop" @onclick="RequestCloseAsync">
+        <div class="modal-panel" style="max-width:980px;" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <span>Import Types &amp; Transformations from Excel (.xlsx)</span>
+                <button type="button" class="btn btn-xs btn-ghost" disabled="@busy" @onclick="RequestCloseAsync">✕</button>
+            </div>
+
+            <div class="modal-body">
+                <div style="display:flex; justify-content:space-between; align-items:flex-end; gap:12px; flex-wrap:wrap;">
+                    <div style="flex:1; min-width:260px;">
+                        <label class="field-label">Upload .xlsx Workbook (MapDoc export or hand-authored spreadsheet)</label>
+                        <InputFile OnChange="OnFileSelectedAsync" accept=".xlsx" disabled="@busy" />
+                    </div>
+                    <a href="/api/export/template/xlsx" target="_blank" class="btn btn-sm" title="Download starter .xlsx template with sample Types, Enums, and Mappings">
+                        Download Blank .xlsx Template
+                    </a>
+                </div>
+
+                <div style="font-size:11.5px; color:var(--text-muted);">
+                    Supports full round-trip workbooks and hand-authored sheets. Dotted/array paths (e.g. <code>Customer.Address.City</code>, <code>Lines[].Sku</code>) auto-scaffold missing types when no <code>Types</code> sheet is provided.
+                </div>
+
+                @if (_isLoading)
+                {
+                    <div style="padding:8px 10px; border-radius:6px; background:var(--bg-elevated); font-size:12.5px;">
+                        Reading Excel workbook...
+                    </div>
+                }
+
+                @if (!string.IsNullOrWhiteSpace(_errorMessage))
+                {
+                    <div style="padding:8px 10px; border-radius:6px; background:var(--err-soft); color:var(--err); font-size:12.5px;">
+                        @_errorMessage
+                    </div>
+                }
+
+                @if (_workbook is { Success: true })
+                {
+                    <div class="card" style="padding:10px 12px; display:flex; gap:14px; flex-wrap:wrap; align-items:center; justify-content:space-between;">
+                        <div style="display:flex; gap:14px; flex-wrap:wrap; align-items:center;">
+                            <label style="display:inline-flex; align-items:center; gap:5px; font-size:12px; cursor:pointer;">
+                                <input type="checkbox" checked="@_importTypes" disabled="@busy" @onchange="OnImportTypesChanged" />
+                                <span>Import Types &amp; Enums</span>
+                            </label>
+                            <label style="display:inline-flex; align-items:center; gap:5px; font-size:12px; cursor:pointer;">
+                                <input type="checkbox" checked="@_importMappings" disabled="@busy" @onchange="OnImportMappingsChanged" />
+                                <span>Import Mappings</span>
+                            </label>
+                            <label style="display:inline-flex; align-items:center; gap:5px; font-size:12px; cursor:pointer;">
+                                <input type="checkbox" checked="@_updateExisting" disabled="@busy" @onchange="OnUpdateExistingChanged" />
+                                <span>Update existing catalog items in-place</span>
+                            </label>
+                        </div>
+                        <div style="min-width:210px;">
+                            <input class="input input-sm" placeholder="Namespace override (optional)" value="@_targetNamespace" disabled="@busy" @oninput="OnTargetNamespaceChanged" />
+                        </div>
+                    </div>
+
+                    @if (_resolution is { Success: true })
+                    {
+                        <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; font-size:11.5px;">
+                            @if (_resolution.TypesToCreate.Count > 0)
+                            {
+                                <span class="status-pill status-ok">@_resolution.TypesToCreate.Count type(s) to create</span>
+                            }
+                            @if (_resolution.TypesToUpdate.Count > 0)
+                            {
+                                <span class="status-pill status-ok">@_resolution.TypesToUpdate.Count type(s) to update</span>
+                            }
+                            @if (_resolution.ReusedCatalogTypes.Count > 0)
+                            {
+                                <span class="pill">@_resolution.ReusedCatalogTypes.Count type(s) reused</span>
+                            }
+                            @if (_resolution.MappingsToCreate.Count > 0)
+                            {
+                                <span class="status-pill status-ok">@_resolution.MappingsToCreate.Count mapping(s) to create</span>
+                            }
+                            @if (_resolution.MappingsToUpdate.Count > 0)
+                            {
+                                <span class="status-pill status-ok">@_resolution.MappingsToUpdate.Count mapping(s) to update</span>
+                            }
+                            @if (_resolution.ReusedMappings.Count > 0)
+                            {
+                                <span class="pill">@_resolution.ReusedMappings.Count existing mapping(s) skipped</span>
+                            }
+                            @if (_resolution.Warnings.Count > 0)
+                            {
+                                <span class="status-pill status-warn">@_resolution.Warnings.Count warning(s)</span>
+                            }
+                        </div>
+
+                        @if (_resolution.Warnings.Count > 0)
+                        {
+                            <div style="padding:8px 10px; border-radius:6px; background:var(--warn-soft); color:var(--warn); font-size:12px; max-height:110px; overflow-y:auto;">
+                                <strong>Import Notes / Warnings (@_resolution.Warnings.Count):</strong>
+                                <ul style="margin:4px 0 0 18px; padding:0;">
+                                    @foreach (var w in _resolution.Warnings)
+                                    {
+                                        <li>@w</li>
+                                    }
+                                </ul>
+                            </div>
+                        }
+
+                        @if (_resolution.TypeItems.Count > 0)
+                        {
+                            <div style="border:1px solid var(--border-subtle); border-radius:6px; padding:10px; background:var(--bg-app);">
+                                <div style="font-size:12.5px; font-weight:700; margin-bottom:6px;">Types &amp; Enums (@_resolution.TypeItems.Count)</div>
+                                <ImportedTypesPreview Items="@_resolution.TypeItems"
+                                                      ExistingCatalogTypes="@_existingTypes"
+                                                      AllowSelection="true"
+                                                      Disabled="@busy"
+                                                      MaxHeight="240px"
+                                                      OnToggleSelection="ToggleTypeSelection"
+                                                      OnToggleAll="ToggleAllTypes" />
+                            </div>
+                        }
+
+                        @if (_resolution.MappingItems.Count > 0)
+                        {
+                            <div style="border:1px solid var(--border-subtle); border-radius:6px; padding:10px; background:var(--bg-app); display:flex; flex-direction:column; gap:8px;">
+                                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                                    <span style="font-size:12.5px; font-weight:700;">Transformations (@_resolution.MappingItems.Count)</span>
+                                    @if (_resolution.MappingItems.Count > 1)
+                                    {
+                                        <div style="display:flex; gap:6px;">
+                                            <button type="button" class="btn btn-xs" disabled="@busy" @onclick="() => ToggleAllMappings(true)">Select All</button>
+                                            <button type="button" class="btn btn-xs btn-ghost" disabled="@busy" @onclick="() => ToggleAllMappings(false)">Clear</button>
+                                        </div>
+                                    }
+                                </div>
+
+                                <div style="max-height:240px; overflow-y:auto; display:flex; flex-direction:column; gap:8px;">
+                                    @foreach (var mi in _resolution.MappingItems)
+                                    {
+                                        var isExpanded = _expandedMappingKeys.Contains(mi.Key);
+                                        <div style="border:1px solid var(--border-subtle); border-radius:8px; background:var(--bg-surface); opacity:@(mi.IsIncluded ? "1" : "0.6"); overflow:hidden;">
+                                            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 10px; background:var(--bg-elevated); cursor:pointer;"
+                                                 @onclick="() => ToggleMappingCard(mi.Key)">
+                                                <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
+                                                    <span @onclick:stopPropagation="true" style="display:inline-flex; align-items:center;">
+                                                        <input type="checkbox"
+                                                               checked="@mi.IsIncluded"
+                                                               disabled="@busy"
+                                                               @onchange="e => ToggleMappingSelection(mi.Key, (bool)(e.Value ?? false))" />
+                                                    </span>
+                                                    <span style="font-size:11px; color:var(--text-muted); width:12px; display:inline-block;">@(isExpanded ? "▾" : "▸")</span>
+                                                    @if (!string.IsNullOrWhiteSpace(mi.Mapping.Namespace))
+                                                    {
+                                                        <span class="pill pill-ns">@mi.Mapping.Namespace</span>
+                                                    }
+                                                    <strong style="font-size:13px;">@mi.Mapping.Name</strong>
+                                                    <code style="font-size:11.5px; color:var(--text-secondary);">@mi.SourceTypeName → @mi.TargetTypeName</code>
+                                                    <span style="font-size:11.5px; color:var(--text-muted);">(@mi.Wires.Count wire(s))</span>
+                                                </div>
+                                                <div>
+                                                    @if (!mi.IsIncluded)
+                                                    {
+                                                        <span class="pill">excluded</span>
+                                                    }
+                                                    else
+                                                    {
+                                                        @switch (mi.Status)
+                                                        {
+                                                            case DotNetResolvedItemStatus.CreateNew:
+                                                                <span class="pill pill-Boolean">new</span>
+                                                                break;
+                                                            case DotNetResolvedItemStatus.UpdateExisting:
+                                                                <span class="pill pill-Number">update</span>
+                                                                break;
+                                                            case DotNetResolvedItemStatus.ReuseExisting:
+                                                                <span class="pill">exists (skip)</span>
+                                                                break;
+                                                        }
+                                                    }
+                                                </div>
+                                            </div>
+
+                                            @if (isExpanded && mi.Wires.Count > 0)
+                                            {
+                                                <div style="padding:8px 10px; border-top:1px solid var(--border-subtle); overflow-x:auto;">
+                                                    <table style="width:100%; border-collapse:collapse; font-size:12px;">
+                                                        <thead>
+                                                            <tr style="border-bottom:1px solid var(--border-subtle); color:var(--text-secondary); text-align:left;">
+                                                                <th style="padding:4px 6px;">Page</th>
+                                                                <th style="padding:4px 6px;">Source(s)</th>
+                                                                <th style="padding:4px 6px;">Transformation</th>
+                                                                <th style="padding:4px 6px;">Target</th>
+                                                                <th style="padding:4px 6px;">Comments</th>
+                                                            </tr>
+                                                        </thead>
+                                                        <tbody>
+                                                            @foreach (var w in mi.Wires)
+                                                            {
+                                                                <tr style="border-bottom:1px solid var(--border-subtle);">
+                                                                    <td style="padding:4px 6px; color:var(--text-secondary);">@w.GridPage</td>
+                                                                    <td style="padding:4px 6px;"><code class="mono">@w.Sources</code></td>
+                                                                    <td style="padding:4px 6px;"><code class="mono">@w.Transform</code></td>
+                                                                    <td style="padding:4px 6px;"><code class="mono">@w.Target</code></td>
+                                                                    <td style="padding:4px 6px; color:var(--text-secondary);">@(string.IsNullOrWhiteSpace(w.Comments) ? "—" : w.Comments)</td>
+                                                                </tr>
+                                                            }
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                            }
+                                        </div>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    }
+                }
+            </div>
+
+            <div class="modal-footer" style="justify-content:space-between; align-items:center; gap:10px;">
+                <div style="font-size:11.5px; color:var(--text-secondary);">
+                    @if (_resolution is { Success: true } && commitCount == 0)
+                    {
+                        <span>All selected items already exist in the catalog. Enable <strong>Update existing catalog items in-place</strong> to refresh them.</span>
+                    }
+                </div>
+                <div style="display:flex; gap:8px;">
+                    <button type="button" class="btn" disabled="@busy" @onclick="RequestCloseAsync">Cancel</button>
+                    <button type="button" class="btn btn-primary" disabled="@(busy || commitCount == 0)" @onclick="CommitImportAsync">
+                        @(_isSaving ? "Importing..." : (commitCount > 0 ? $"Import ({commitCount}) into Catalog" : "Import into Catalog"))
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public bool DefaultImportTypes { get; set; } = true;
+    [Parameter] public bool DefaultImportMappings { get; set; } = true;
+    [Parameter] public string DefaultNamespace { get; set; } = string.Empty;
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<(Guid? SingleTypeId, Guid? SingleMappingId, string SummaryMessage)> OnImported { get; set; }
+
+    private bool _wasOpen;
+    private bool _isLoading;
+    private bool _isSaving;
+    private string? _errorMessage;
+
+    private List<TypeDefinition> _existingTypes = [];
+    private List<FunctoidDefinition> _existingFunctoids = [];
+    private List<MappingDefinition> _existingMappings = [];
+
+    private ExcelWorkbookData? _workbook;
+    private ExcelImportResolution? _resolution;
+
+    private bool _importTypes = true;
+    private bool _importMappings = true;
+    private bool _updateExisting;
+    private string _targetNamespace = string.Empty;
+
+    private HashSet<string>? _selectedTypeKeys;
+    private HashSet<string>? _selectedMappingKeys;
+    private readonly HashSet<string> _expandedMappingKeys = new(StringComparer.OrdinalIgnoreCase);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (IsOpen && !_wasOpen)
+        {
+            _wasOpen = true;
+            ResetState();
+            _existingTypes = await Catalog.GetTypesAsync();
+            _existingFunctoids = await Catalog.GetFunctoidsAsync();
+            _existingMappings = await Catalog.GetMappingsAsync();
+        }
+        else if (!IsOpen && _wasOpen)
+        {
+            _wasOpen = false;
+        }
+    }
+
+    private void ResetState()
+    {
+        _errorMessage = null;
+        _workbook = null;
+        _resolution = null;
+        _importTypes = DefaultImportTypes;
+        _importMappings = DefaultImportMappings;
+        _updateExisting = false;
+        _targetNamespace = DefaultNamespace;
+        _selectedTypeKeys = null;
+        _selectedMappingKeys = null;
+        _expandedMappingKeys.Clear();
+    }
+
+    private async Task OnFileSelectedAsync(InputFileChangeEventArgs e)
+    {
+        if (_isLoading || _isSaving) return;
+
+        _isLoading = true;
+        _errorMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            const long maxBytes = 32L * 1024 * 1024;
+            await using var stream = e.File.OpenReadStream(maxAllowedSize: maxBytes);
+            using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms);
+
+            _workbook = ExcelCatalogImporter.ParseWorkbook(ms.ToArray(), e.File.Name);
+            _selectedTypeKeys = null;
+            _selectedMappingKeys = null;
+            _expandedMappingKeys.Clear();
+
+            if (!_workbook.Success)
+            {
+                _errorMessage = _workbook.ErrorMessage ?? "Failed to read .xlsx file.";
+                _resolution = null;
+            }
+            else
+            {
+                RecomputeResolution();
+                if (_resolution is { Success: true })
+                {
+                    _selectedTypeKeys = _resolution.TypeItems.Select(t => t.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    _selectedMappingKeys = _resolution.MappingItems.Select(m => m.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    foreach (var m in _resolution.MappingItems.Take(3))
+                    {
+                        _expandedMappingKeys.Add(m.Key);
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Failed to read uploaded .xlsx file: {ex.Message}";
+            _workbook = null;
+            _resolution = null;
+        }
+        finally
+        {
+            _isLoading = false;
+        }
+    }
+
+    private void RecomputeResolution()
+    {
+        if (_workbook is not { Success: true })
+        {
+            _resolution = null;
+            return;
+        }
+
+        var opts = new ExcelImportOptions
+        {
+            ImportTypes = _importTypes,
+            ImportMappings = _importMappings,
+            UpdateExisting = _updateExisting,
+            TargetNamespace = _targetNamespace,
+            ExistingCatalogTypes = _existingTypes,
+            ExistingFunctoids = _existingFunctoids,
+            ExistingMappings = _existingMappings,
+            SelectedTypeKeys = _selectedTypeKeys,
+            SelectedMappingKeys = _selectedMappingKeys
+        };
+
+        _resolution = ExcelCatalogImporter.ResolveImport(_workbook, opts);
+        if (!_resolution.Success)
+        {
+            _errorMessage = _resolution.ErrorMessage;
+        }
+    }
+
+    private void OnImportTypesChanged(ChangeEventArgs e)
+    {
+        _importTypes = (bool)(e.Value ?? true);
+        _selectedTypeKeys = null;
+        RecomputeResolution();
+        if (_resolution is { Success: true })
+        {
+            _selectedTypeKeys = _resolution.TypeItems.Select(t => t.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    private void OnImportMappingsChanged(ChangeEventArgs e)
+    {
+        _importMappings = (bool)(e.Value ?? true);
+        _selectedMappingKeys = null;
+        RecomputeResolution();
+        if (_resolution is { Success: true })
+        {
+            _selectedMappingKeys = _resolution.MappingItems.Select(m => m.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    private void OnUpdateExistingChanged(ChangeEventArgs e)
+    {
+        _updateExisting = (bool)(e.Value ?? false);
+        RecomputeResolution();
+    }
+
+    private void OnTargetNamespaceChanged(ChangeEventArgs e)
+    {
+        _targetNamespace = e.Value?.ToString() ?? string.Empty;
+        _selectedTypeKeys = null;
+        _selectedMappingKeys = null;
+        RecomputeResolution();
+        if (_resolution is { Success: true })
+        {
+            _selectedTypeKeys = _resolution.TypeItems.Select(t => t.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            _selectedMappingKeys = _resolution.MappingItems.Select(m => m.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    private void ToggleTypeSelection((string Key, bool Selected) args)
+    {
+        _selectedTypeKeys ??= _resolution?.TypeItems.Select(t => t.Key).ToHashSet(StringComparer.OrdinalIgnoreCase) ?? [];
+        if (args.Selected) _selectedTypeKeys.Add(args.Key);
+        else _selectedTypeKeys.Remove(args.Key);
+        RecomputeResolution();
+    }
+
+    private void ToggleAllTypes(bool selectAll)
+    {
+        _selectedTypeKeys = selectAll && _resolution is not null
+            ? _resolution.TypeItems.Select(t => t.Key).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        RecomputeResolution();
+    }
+
+    private void ToggleMappingSelection(string key, bool selected)
+    {
+        _selectedMappingKeys ??= _resolution?.MappingItems.Select(m => m.Key).ToHashSet(StringComparer.OrdinalIgnoreCase) ?? [];
+        if (selected) _selectedMappingKeys.Add(key);
+        else _selectedMappingKeys.Remove(key);
+        RecomputeResolution();
+    }
+
+    private void ToggleAllMappings(bool selectAll)
+    {
+        _selectedMappingKeys = selectAll && _resolution is not null
+            ? _resolution.MappingItems.Select(m => m.Key).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        RecomputeResolution();
+    }
+
+    private void ToggleMappingCard(string key)
+    {
+        if (!_expandedMappingKeys.Add(key))
+        {
+            _expandedMappingKeys.Remove(key);
+        }
+    }
+
+    private async Task RequestCloseAsync()
+    {
+        if (_isLoading || _isSaving) return;
+        _wasOpen = false;
+        ResetState();
+        await OnClose.InvokeAsync();
+    }
+
+    private async Task CommitImportAsync()
+    {
+        if (_isLoading || _isSaving || _workbook is not { Success: true }) return;
+
+        RecomputeResolution();
+        if (_resolution is not { Success: true }) return;
+
+        var totalChanges = _resolution.TypesToCreate.Count + _resolution.TypesToUpdate.Count +
+                           _resolution.MappingsToCreate.Count + _resolution.MappingsToUpdate.Count;
+        if (totalChanges == 0) return;
+
+        _isSaving = true;
+        _errorMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            await Catalog.SaveExcelImportAsync(
+                _resolution.TypesToCreate,
+                _resolution.TypesToUpdate,
+                _resolution.CustomFunctoidsToCreate,
+                _resolution.MappingsToCreate,
+                _resolution.MappingsToUpdate);
+
+            var parts = new List<string>();
+            if (_resolution.TypesToCreate.Count > 0) parts.Add($"created {_resolution.TypesToCreate.Count} type(s)");
+            if (_resolution.TypesToUpdate.Count > 0) parts.Add($"updated {_resolution.TypesToUpdate.Count} type(s)");
+            if (_resolution.MappingsToCreate.Count > 0) parts.Add($"created {_resolution.MappingsToCreate.Count} mapping(s)");
+            if (_resolution.MappingsToUpdate.Count > 0) parts.Add($"updated {_resolution.MappingsToUpdate.Count} mapping(s)");
+
+            var singleTypeId = _resolution.PrimaryNavigateTypeId;
+            var singleMapId = _resolution.PrimaryNavigateMappingId;
+            var msg = $"Excel import complete: {string.Join(", ", parts)}.";
+
+            _wasOpen = false;
+            ResetState();
+            await OnClose.InvokeAsync();
+            await OnImported.InvokeAsync((singleTypeId, singleMapId, msg));
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Failed to save Excel import: {ex.Message}";
+        }
+        finally
+        {
+            _isSaving = false;
+        }
+    }
+}

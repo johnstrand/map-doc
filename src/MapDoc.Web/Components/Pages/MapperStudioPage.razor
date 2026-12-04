@@ -774,6 +774,7 @@ else
             <div class="modal-body">
                 <div style="display:flex; gap:8px; flex-wrap:wrap;">
                     <button type="button" class="btn btn-sm btn-primary" @onclick="CopyMarkdownSpecAsync">@_copyBtnLabel</button>
+                    <a href="/api/export/mappings/@_mapping.Id/xlsx" target="_blank" class="btn btn-sm">Download .xlsx Workbook</a>
                     <a href="/api/export/mappings/@_mapping.Id/markdown" target="_blank" class="btn btn-sm">Download .md File</a>
                     <a href="/api/export/mappings/@_mapping.Id/html" target="_blank" class="btn btn-sm">Open Printable HTML Spec ↗</a>
                     <a href="/api/export/mappings/@_mapping.Id/html?download=true" target="_blank" class="btn btn-sm">Download .html File</a>
