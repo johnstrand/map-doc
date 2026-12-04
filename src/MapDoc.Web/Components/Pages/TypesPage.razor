@@ -317,7 +317,7 @@
             </div>
             <div class="modal-body">
                 <p style="margin:0;">
-                    Are you sure you want to delete <strong>@_editingType.QualifiedName</strong> (@_editingType.Properties.Count properties)?
+                    Are you sure you want to delete <strong>@_editingType.QualifiedName</strong> (@(_editingType.IsEnum ? $"{_editingType.EnumMembers.Count} enum values" : $"{_editingType.Properties.Count} properties"))?
                 </p>
                 <p style="margin:8px 0 0; font-size:12.5px; color:var(--text-secondary);">
                     This action cannot be undone. Deletion will be blocked if this type is still referenced by mappings or other types.
@@ -603,6 +603,7 @@
     private void CreateNewEnum()
     {
         _statusBanner = null;
+        _showDeleteConfirmModal = false;
         var draft = new TypeDefinition
         {
             Id = Guid.NewGuid(),
@@ -797,9 +798,7 @@
 
     private void OpenImportModal()
     {
-        _importPreview = null;
-        _importLanguage = CodeImportLanguage.Auto;
-        _importNamespace = _selectedNamespace;
+        ResetImportModalState();
         _showImportModal = true;
     }
 
@@ -807,6 +806,16 @@
     {
         if (_isImporting) return;
         _showImportModal = false;
+        ResetImportModalState();
+    }
+
+    private void ResetImportModalState()
+    {
+        _importLanguage = CodeImportLanguage.Auto;
+        _importRootName = "ImportedType";
+        _importNamespace = _selectedNamespace;
+        _importCodeText = string.Empty;
+        _importPreview = null;
     }
 
     private void OnImportLanguageChanged(ChangeEventArgs e)
@@ -865,9 +874,12 @@
             await Catalog.SaveImportedTypesAsync(_importPreview.GeneratedTypes);
             await ReloadCatalogAsync();
             var root = _importPreview.RootType!;
+            var count = _importPreview.GeneratedTypes.Count;
+            var mode = _importPreview.DetectedMode;
             _showImportModal = false;
+            ResetImportModalState();
             _isErrorBanner = false;
-            _statusBanner = $"Imported {_importPreview.GeneratedTypes.Count} type(s) via {_importPreview.DetectedMode}.";
+            _statusBanner = $"Imported {count} type(s) via {mode}.";
             Nav.NavigateTo($"/types/{root.Id}");
         }
         finally
