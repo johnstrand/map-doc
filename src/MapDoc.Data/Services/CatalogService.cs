@@ -199,20 +199,32 @@ public sealed class CatalogService(IDbContextFactory<MapDocDbContext> dbFactory)
         });
     }
 
-    public async Task SaveImportedTypesAsync(IReadOnlyList<TypeDefinition> importedTypes, CancellationToken ct = default)
+    public Task SaveImportedTypesAsync(IReadOnlyList<TypeDefinition> importedTypes, CancellationToken ct = default) =>
+        SaveOrUpdateImportedTypesAsync(importedTypes, [], ct);
+
+    /// <summary>
+    /// Atomically inserts newly imported types and updates existing matched types in-place within a transaction.
+    /// </summary>
+    public async Task SaveOrUpdateImportedTypesAsync(
+        IReadOnlyList<TypeDefinition> typesToCreate,
+        IReadOnlyList<TypeDefinition> typesToUpdate,
+        CancellationToken ct = default)
     {
-        if (importedTypes.Count == 0) return;
+        if (typesToCreate.Count == 0 && typesToUpdate.Count == 0) return;
 
         var now = DateTime.UtcNow;
-        var allProps = new List<PropertyDefinition>();
+        var createProps = new List<PropertyDefinition>();
+        var savedCreatePropsByType = new List<(TypeDefinition Type, List<PropertyDefinition> Props)>(typesToCreate.Count);
 
-        foreach (var t in importedTypes)
+        foreach (var t in typesToCreate)
         {
             if (t.Id == Guid.Empty) t.Id = Guid.NewGuid();
-            var props = t.Properties.ToList();
+            SanitizeImportedTypeFields(t);
+            var props = t.Kind == TypeDefinitionKind.Enum ? [] : t.Properties.ToList();
             t.Properties = [];
             t.CreatedAtUtc = now;
             t.UpdatedAtUtc = now;
+            savedCreatePropsByType.Add((t, props));
 
             for (int i = 0; i < props.Count; i++)
             {
@@ -221,21 +233,143 @@ public sealed class CatalogService(IDbContextFactory<MapDocDbContext> dbFactory)
                 p.OwnerTypeId = t.Id;
                 p.SortOrder = i;
                 p.SyncReferencedType();
-                allProps.Add(p);
+                createProps.Add(p);
             }
         }
 
+        foreach (var t in typesToUpdate)
+        {
+            SanitizeImportedTypeFields(t);
+            if (t.Kind == TypeDefinitionKind.Enum)
+            {
+                t.Properties = [];
+            }
+            else
+            {
+                for (int i = 0; i < t.Properties.Count; i++)
+                {
+                    var p = t.Properties[i];
+                    if (p.Id == Guid.Empty) p.Id = Guid.NewGuid();
+                    p.OwnerTypeId = t.Id;
+                    p.SortOrder = i;
+                    p.SyncReferencedType();
+                }
+            }
+        }
+
+        var updateIds = typesToUpdate.Select(t => t.Id).Distinct().ToList();
+
         await ExecuteInTransactionAsync(async (db, token) =>
         {
-            db.Types.AddRange(importedTypes);
+            Dictionary<Guid, TypeDefinition> existingById = [];
+            if (updateIds.Count > 0)
+            {
+                existingById = await db.Types
+                    .Include(t => t.Properties)
+                    .Where(t => updateIds.Contains(t.Id))
+                    .ToDictionaryAsync(t => t.Id, token);
+            }
 
-            // Phase 1: insert all TypeDefinition rows so mutually recursive / self-referential FKs exist
+            if (typesToCreate.Count > 0)
+            {
+                db.Types.AddRange(typesToCreate);
+            }
+
+            foreach (var incoming in typesToUpdate)
+            {
+                if (!existingById.TryGetValue(incoming.Id, out var existing)) continue;
+                existing.Kind = incoming.Kind;
+                existing.IsFlagsEnum = incoming.IsFlagsEnum;
+                existing.Name = incoming.Name;
+                existing.Namespace = incoming.Namespace;
+                existing.Tags = incoming.Tags;
+                existing.Description = incoming.Description;
+                existing.EnumMembers = incoming.EnumMembers.Select(m => m.Clone()).ToList();
+                existing.UpdatedAtUtc = now;
+            }
+
+            // Phase 1: insert/update all TypeDefinition headers so cross-type and self-referential FKs exist
             await db.SaveChangesAsync(token);
 
-            // Phase 2: insert all PropertyDefinition rows
-            db.Properties.AddRange(allProps);
+            // Phase 2: insert created PropertyDefinitions and reconcile updated PropertyDefinitions
+            if (createProps.Count > 0)
+            {
+                db.Properties.AddRange(createProps);
+            }
+
+            foreach (var incoming in typesToUpdate)
+            {
+                if (!existingById.TryGetValue(incoming.Id, out var existing)) continue;
+
+                if (incoming.Kind == TypeDefinitionKind.Enum)
+                {
+                    foreach (var oldProp in existing.Properties.ToList())
+                    {
+                        db.Properties.Remove(oldProp);
+                    }
+                    continue;
+                }
+
+                var incomingById = incoming.Properties.ToDictionary(p => p.Id);
+                foreach (var oldProp in existing.Properties.Where(op => !incomingById.ContainsKey(op.Id)).ToList())
+                {
+                    db.Properties.Remove(oldProp);
+                }
+
+                foreach (var inProp in incoming.Properties)
+                {
+                    var match = existing.Properties.FirstOrDefault(ep => ep.Id == inProp.Id);
+                    if (match is null)
+                    {
+                        inProp.OwnerTypeId = existing.Id;
+                        inProp.SyncReferencedType();
+                        db.Properties.Add(inProp);
+                    }
+                    else
+                    {
+                        match.Name = inProp.Name;
+                        match.Description = inProp.Description;
+                        match.Type = inProp.Type.Clone();
+                        match.IsNullable = inProp.IsNullable;
+                        match.IsOptional = inProp.IsOptional;
+                        match.SortOrder = inProp.SortOrder;
+                        match.SyncReferencedType();
+                    }
+                }
+            }
+
             await db.SaveChangesAsync(token);
         }, ct);
+
+        foreach (var (t, props) in savedCreatePropsByType)
+        {
+            t.Properties = props;
+        }
+    }
+
+    private static void SanitizeImportedTypeFields(TypeDefinition t)
+    {
+        t.Name = t.Name.Trim();
+        t.Namespace = t.Namespace.Trim();
+        t.Tags = t.Tags.Trim();
+        t.Description = t.Description.Trim();
+
+        if (t.Kind == TypeDefinitionKind.Enum)
+        {
+            t.EnumMembers = t.EnumMembers
+                .Select(m => new EnumMemberDefinition
+                {
+                    Name = m.Name.Trim(),
+                    Value = m.Value,
+                    Description = m.Description.Trim()
+                })
+                .ToList();
+        }
+        else
+        {
+            t.IsFlagsEnum = false;
+            t.EnumMembers = [];
+        }
     }
 
     public async Task<DeletionImpact> GetTypeDeletionImpactAsync(Guid typeId, CancellationToken ct = default)
