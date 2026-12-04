@@ -77,6 +77,24 @@ public sealed class CatalogService(IDbContextFactory<MapDocDbContext> dbFactory)
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var now = DateTime.UtcNow;
 
+        if (incoming.Kind == TypeDefinitionKind.Enum)
+        {
+            incoming.Properties = [];
+            incoming.EnumMembers = incoming.EnumMembers
+                .Select(m => new EnumMemberDefinition
+                {
+                    Name = m.Name.Trim(),
+                    Value = m.Value,
+                    Description = m.Description.Trim()
+                })
+                .ToList();
+        }
+        else
+        {
+            incoming.IsFlagsEnum = false;
+            incoming.EnumMembers = [];
+        }
+
         for (int i = 0; i < incoming.Properties.Count; i++)
         {
             var p = incoming.Properties[i];
@@ -113,10 +131,13 @@ public sealed class CatalogService(IDbContextFactory<MapDocDbContext> dbFactory)
             return incoming;
         }
 
+        existing.Kind = incoming.Kind;
+        existing.IsFlagsEnum = incoming.IsFlagsEnum;
         existing.Name = incoming.Name.Trim();
         existing.Namespace = incoming.Namespace.Trim();
         existing.Tags = incoming.Tags.Trim();
         existing.Description = incoming.Description.Trim();
+        existing.EnumMembers = incoming.EnumMembers.Select(m => m.Clone()).ToList();
         existing.UpdatedAtUtc = now;
 
         var incomingById = incoming.Properties.ToDictionary(p => p.Id);

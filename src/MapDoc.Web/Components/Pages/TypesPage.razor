@@ -11,6 +11,7 @@
         <div class="workbench-sidebar-header">
             <div style="display:flex; gap:6px;">
                 <button type="button" class="btn btn-primary btn-sm" style="flex:1;" @onclick="CreateNewType">+ New Type</button>
+                <button type="button" class="btn btn-sm" @onclick="CreateNewEnum">+ New Enum</button>
                 <button type="button" class="btn btn-sm" @onclick="OpenImportModal" title="Derive Types from JSON, C#, TypeScript, SQL, Python, Go, XML, GraphQL, Java, or Protobuf">Import Code</button>
             </div>
 
@@ -38,9 +39,13 @@
                             {
                                 <span class="pill pill-ns" style="margin-right:5px;">@t.Namespace</span>
                             }
+                            @if (t.IsEnum)
+                            {
+                                <span class="pill pill-Enum" style="margin-right:5px;">enum</span>
+                            }
                             <strong>@t.Name</strong>
                         </div>
-                        <span style="font-size:11px; color:var(--text-muted);">@t.Properties.Count</span>
+                        <span style="font-size:11px; color:var(--text-muted);">@(t.IsEnum ? t.EnumMembers.Count : t.Properties.Count)</span>
                     </div>
                     @if (!string.IsNullOrWhiteSpace(t.Description))
                     {
@@ -64,6 +69,7 @@
                 </p>
                 <div style="display:flex; justify-content:center; gap:10px;">
                     <button type="button" class="btn btn-primary" @onclick="CreateNewType">+ Create Type</button>
+                    <button type="button" class="btn" @onclick="CreateNewEnum">+ Create Enum</button>
                     <button type="button" class="btn" @onclick="OpenImportModal">Import from Code / Schema</button>
                 </div>
             </div>
@@ -74,6 +80,10 @@
                 <!-- Header Actions -->
                 <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:16px; flex-wrap:wrap;">
                     <div style="display:flex; align-items:center; gap:10px;">
+                        @if (_editingType.IsEnum)
+                        {
+                            <span class="pill pill-Enum">Enum@(_editingType.IsFlagsEnum ? " [Flags]" : "")</span>
+                        }
                         <h1 style="margin:0; font-size:20px;">@(string.IsNullOrWhiteSpace(_editingType.Name) ? "Untitled Type" : _editingType.QualifiedName)</h1>
                         @if (_isNew)
                         {
@@ -87,7 +97,7 @@
                         </button>
                         @if (!_isNew)
                         {
-                            <button type="button" class="btn btn-sm btn-danger" @onclick="DeleteCurrentTypeAsync">Delete Type</button>
+                            <button type="button" class="btn btn-sm btn-danger" @onclick="OpenDeleteConfirmModal">Delete Type</button>
                         }
                         <button type="button" class="btn btn-sm btn-primary" @onclick="SaveCurrentTypeAsync">Save Type</button>
                     </div>
@@ -120,6 +130,15 @@
                         <label class="field-label">Description</label>
                         <textarea class="input" rows="2" placeholder="Document what this data structure represents..." @bind="_editingType.Description"></textarea>
                     </div>
+                    @if (_editingType.IsEnum)
+                    {
+                        <div style="margin-top:10px;">
+                            <label style="display:inline-flex; align-items:center; gap:6px; font-size:12.5px; cursor:pointer;">
+                                <input type="checkbox" @bind="_editingType.IsFlagsEnum" />
+                                <span><code>[Flags]</code> bitmask enum</span>
+                            </label>
+                        </div>
+                    }
                 </div>
 
                 @if (_showSchemaPreview)
@@ -133,71 +152,123 @@
                     </div>
                 }
 
-                <!-- Properties Section -->
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-                    <h2 style="margin:0; font-size:15px;">Properties (@_editingType.Properties.Count)</h2>
-                    <button type="button" class="btn btn-sm btn-primary" @onclick="AddProperty">+ Add Property</button>
-                </div>
-
-                @if (_editingType.Properties.Count == 0)
+                @if (_editingType.IsEnum)
                 {
-                    <div class="card" style="text-align:center; color:var(--text-secondary); padding:28px;">
-                        No properties yet. Click <strong>+ Add Property</strong> to define fields on this type.
+                    <!-- Enum Values Section -->
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                        <h2 style="margin:0; font-size:15px;">Enum Values (@_editingType.EnumMembers.Count)</h2>
+                        <button type="button" class="btn btn-sm btn-primary" @onclick="AddEnumMember">+ Add Value</button>
                     </div>
+
+                    @if (_editingType.EnumMembers.Count == 0)
+                    {
+                        <div class="card" style="text-align:center; color:var(--text-secondary); padding:28px;">
+                            No enum values yet. Click <strong>+ Add Value</strong> to define named values on this enum.
+                        </div>
+                    }
+                    else
+                    {
+                        @for (int i = 0; i < _editingType.EnumMembers.Count; i++)
+                        {
+                            var idx = i;
+                            var member = _editingType.EnumMembers[idx];
+                            <div class="prop-editor-card">
+                                <div style="display:grid; grid-template-columns: 1.3fr 0.7fr 1.6fr auto; gap:10px; align-items:end;">
+                                    <div>
+                                        <label class="field-label">Member Name</label>
+                                        <input class="input input-sm mono" placeholder="MemberName" @bind="member.Name" />
+                                    </div>
+                                    <div>
+                                        <label class="field-label">Numeric Value</label>
+                                        <input type="number" class="input input-sm mono" @bind="member.Value" />
+                                    </div>
+                                    <div>
+                                        <label class="field-label">Description</label>
+                                        <input class="input input-sm" placeholder="Optional member description..." @bind="member.Description" />
+                                    </div>
+                                    <div style="display:flex; gap:4px;">
+                                        <button type="button" class="btn btn-xs" disabled="@(idx == 0)" @onclick="() => MoveEnumMember(idx, -1)" title="Move up">↑</button>
+                                        <button type="button" class="btn btn-xs" disabled="@(idx == _editingType.EnumMembers.Count - 1)" @onclick="() => MoveEnumMember(idx, 1)" title="Move down">↓</button>
+                                        <button type="button" class="btn btn-xs btn-danger" @onclick="() => RemoveEnumMember(member)" title="Remove value">✕</button>
+                                    </div>
+                                </div>
+                            </div>
+                        }
+
+                        <div style="display:flex; justify-content:space-between; margin-top:12px;">
+                            <button type="button" class="btn btn-sm" @onclick="AddEnumMember">+ Add Another Value</button>
+                            <button type="button" class="btn btn-primary" @onclick="SaveCurrentTypeAsync">Save Enum</button>
+                        </div>
+                    }
                 }
                 else
                 {
-                    @for (int i = 0; i < _editingType.Properties.Count; i++)
+                    <!-- Properties Section -->
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                        <h2 style="margin:0; font-size:15px;">Properties (@_editingType.Properties.Count)</h2>
+                        <button type="button" class="btn btn-sm btn-primary" @onclick="AddProperty">+ Add Property</button>
+                    </div>
+
+                    @if (_editingType.Properties.Count == 0)
                     {
-                        var idx = i;
-                        var prop = _editingType.Properties[idx];
-                        <div class="prop-editor-card" @key="prop.Id">
-                            <div class="prop-grid">
-                                <div>
-                                    <label class="field-label">Property Name</label>
-                                    <input class="input input-sm mono" placeholder="propertyName" @bind="prop.Name" />
-                                </div>
+                        <div class="card" style="text-align:center; color:var(--text-secondary); padding:28px;">
+                            No properties yet. Click <strong>+ Add Property</strong> to define fields on this type.
+                        </div>
+                    }
+                    else
+                    {
+                        @for (int i = 0; i < _editingType.Properties.Count; i++)
+                        {
+                            var idx = i;
+                            var prop = _editingType.Properties[idx];
+                            <div class="prop-editor-card" @key="prop.Id">
+                                <div class="prop-grid">
+                                    <div>
+                                        <label class="field-label">Property Name</label>
+                                        <input class="input input-sm mono" placeholder="propertyName" @bind="prop.Name" />
+                                    </div>
 
-                                <div>
-                                    <label class="field-label">Type & Subtype</label>
-                                    <TypeDescriptorEditor Descriptor="prop.Type"
-                                                          AvailableTypes="_allTypes"
-                                                          CurrentOwnerType="_editingType"
-                                                          OnChanged="StateHasChanged"
-                                                          OnQuickCreateType="OpenQuickCreateTypeModal" />
-                                </div>
+                                    <div>
+                                        <label class="field-label">Type & Subtype</label>
+                                        <TypeDescriptorEditor Descriptor="prop.Type"
+                                                              AvailableTypes="_allTypes"
+                                                              CurrentOwnerType="_editingType"
+                                                              OnChanged="StateHasChanged"
+                                                              OnQuickCreateType="OpenQuickCreateTypeModal" />
+                                    </div>
 
-                                <div>
-                                    <label class="field-label">Modifiers</label>
-                                    <div style="display:flex; gap:10px; padding-top:5px;">
-                                        <label style="display:inline-flex; align-items:center; gap:4px; font-size:12px; cursor:pointer;">
-                                            <input type="checkbox" @bind="prop.IsNullable" />
-                                            Nullable
-                                        </label>
-                                        <label style="display:inline-flex; align-items:center; gap:4px; font-size:12px; cursor:pointer;">
-                                            <input type="checkbox" @bind="prop.IsOptional" />
-                                            Optional
-                                        </label>
+                                    <div>
+                                        <label class="field-label">Modifiers</label>
+                                        <div style="display:flex; gap:10px; padding-top:5px;">
+                                            <label style="display:inline-flex; align-items:center; gap:4px; font-size:12px; cursor:pointer;">
+                                                <input type="checkbox" @bind="prop.IsNullable" />
+                                                Nullable
+                                            </label>
+                                            <label style="display:inline-flex; align-items:center; gap:4px; font-size:12px; cursor:pointer;">
+                                                <input type="checkbox" @bind="prop.IsOptional" />
+                                                Optional
+                                            </label>
+                                        </div>
+                                    </div>
+
+                                    <div style="display:flex; gap:4px; padding-top:18px;">
+                                        <button type="button" class="btn btn-xs" disabled="@(idx == 0)" @onclick="() => MoveProperty(idx, -1)" title="Move up">↑</button>
+                                        <button type="button" class="btn btn-xs" disabled="@(idx == _editingType.Properties.Count - 1)" @onclick="() => MoveProperty(idx, 1)" title="Move down">↓</button>
+                                        <button type="button" class="btn btn-xs btn-danger" @onclick="() => RemoveProperty(prop)" title="Remove property">✕</button>
                                     </div>
                                 </div>
 
-                                <div style="display:flex; gap:4px; padding-top:18px;">
-                                    <button type="button" class="btn btn-xs" disabled="@(idx == 0)" @onclick="() => MoveProperty(idx, -1)" title="Move up">↑</button>
-                                    <button type="button" class="btn btn-xs" disabled="@(idx == _editingType.Properties.Count - 1)" @onclick="() => MoveProperty(idx, 1)" title="Move down">↓</button>
-                                    <button type="button" class="btn btn-xs btn-danger" @onclick="() => RemoveProperty(prop)" title="Remove property">✕</button>
+                                <div style="margin-top:8px;">
+                                    <input class="input input-sm" placeholder="Property description / business rules..." @bind="prop.Description" />
                                 </div>
                             </div>
+                        }
 
-                            <div style="margin-top:8px;">
-                                <input class="input input-sm" placeholder="Property description / business rules..." @bind="prop.Description" />
-                            </div>
+                        <div style="display:flex; justify-content:space-between; margin-top:12px;">
+                            <button type="button" class="btn btn-sm" @onclick="AddProperty">+ Add Another Property</button>
+                            <button type="button" class="btn btn-primary" @onclick="SaveCurrentTypeAsync">Save Type</button>
                         </div>
                     }
-
-                    <div style="display:flex; justify-content:space-between; margin-top:12px;">
-                        <button type="button" class="btn btn-sm" @onclick="AddProperty">+ Add Another Property</button>
-                        <button type="button" class="btn btn-primary" @onclick="SaveCurrentTypeAsync">Save Type</button>
-                    </div>
                 }
             </div>
         }
@@ -235,6 +306,33 @@
     </div>
 }
 
+<!-- DELETE TYPE CONFIRMATION MODAL -->
+@if (_showDeleteConfirmModal && _editingType is not null && !_isNew)
+{
+    <div class="modal-backdrop" @onclick="CloseDeleteConfirmModal">
+        <div class="modal-panel" style="max-width:460px;" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <span>Confirm Delete Type</span>
+                <button type="button" class="btn btn-xs btn-ghost" disabled="@_isDeletingType" @onclick="CloseDeleteConfirmModal">✕</button>
+            </div>
+            <div class="modal-body">
+                <p style="margin:0;">
+                    Are you sure you want to delete <strong>@_editingType.QualifiedName</strong> (@(_editingType.IsEnum ? $"{_editingType.EnumMembers.Count} enum values" : $"{_editingType.Properties.Count} properties"))?
+                </p>
+                <p style="margin:8px 0 0; font-size:12.5px; color:var(--text-secondary);">
+                    This action cannot be undone. Deletion will be blocked if this type is still referenced by mappings or other types.
+                </p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn" disabled="@_isDeletingType" @onclick="CloseDeleteConfirmModal">Cancel</button>
+                <button type="button" class="btn btn-danger" disabled="@_isDeletingType" @onclick="DeleteCurrentTypeAsync">
+                    @(_isDeletingType ? "Deleting..." : "Delete Type")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
 <!-- IMPORT FROM CODE / SCHEMA MODAL -->
 @if (_showImportModal)
 {
@@ -242,11 +340,11 @@
     var placeholderText = currentLangInfo?.Placeholder
         ?? "Paste JSON, JSON Schema, C#, TypeScript, SQL DDL, Python, Go, XML/XSD, GraphQL, Java, or Protobuf...";
 
-    <div class="modal-backdrop" @onclick="() => _showImportModal = false">
+    <div class="modal-backdrop" @onclick="CloseImportModal">
         <div class="modal-panel" style="max-width:820px;" @onclick:stopPropagation="true">
             <div class="modal-header">
                 <span>Create Types from Pasted Code / Schema</span>
-                <button type="button" class="btn btn-xs btn-ghost" @onclick="() => _showImportModal = false">✕</button>
+                <button type="button" class="btn btn-xs btn-ghost" disabled="@_isImporting" @onclick="CloseImportModal">✕</button>
             </div>
             <div class="modal-body">
                 <div style="display:grid; grid-template-columns:1.2fr 1fr 1fr; gap:10px;">
@@ -289,7 +387,7 @@
                 </div>
 
                 <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-                    <button type="button" class="btn btn-sm" @onclick="PreviewCodeImport">Preview Derived Types</button>
+                    <button type="button" class="btn btn-sm" disabled="@_isImporting" @onclick="PreviewCodeImport">Preview Derived Types</button>
                     @if (_importPreview is { Success: true })
                     {
                         <span class="status-pill status-ok">Detected @_importPreview.DetectedMode — @_importPreview.GeneratedTypes.Count type(s)</span>
@@ -323,18 +421,32 @@
                         {
                             <div style="margin-bottom:10px;">
                                 <div>
+                                    @if (gt.IsEnum)
+                                    {
+                                        <span class="pill pill-Enum" style="margin-right:4px;">enum@(gt.IsFlagsEnum ? " flags" : "")</span>
+                                    }
                                     <strong>@gt.QualifiedName</strong>
-                                    <span style="color:var(--text-secondary); font-size:11.5px;">(@gt.Properties.Count properties)</span>
+                                    <span style="color:var(--text-secondary); font-size:11.5px;">(@(gt.IsEnum ? $"{gt.EnumMembers.Count} values" : $"{gt.Properties.Count} properties"))</span>
                                     @if (!string.IsNullOrWhiteSpace(gt.Description))
                                     {
                                         <span style="color:var(--text-muted); font-size:11.5px; margin-left:6px;">— @gt.Description</span>
                                     }
                                 </div>
                                 <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:4px;">
-                                    @foreach (var gp in gt.Properties)
+                                    @if (gt.IsEnum)
                                     {
-                                        var suffix = (gp.IsNullable || gp.IsOptional) ? "?" : "";
-                                        <span class="pill pill-@gp.Type.BaseKind" title="@gp.Description">@gp.Name@suffix: @gp.Type.FormatBadge(previewTypeNames)</span>
+                                        @foreach (var em in gt.EnumMembers)
+                                        {
+                                            <span class="pill pill-Enum" title="@em.Description">@em.Name = @em.Value</span>
+                                        }
+                                    }
+                                    else
+                                    {
+                                        @foreach (var gp in gt.Properties)
+                                        {
+                                            var suffix = (gp.IsNullable || gp.IsOptional) ? "?" : "";
+                                            <span class="pill pill-@gp.Type.BaseKind" title="@gp.Description">@gp.Name@suffix: @gp.Type.FormatBadge(previewTypeNames)</span>
+                                        }
                                     }
                                 </div>
                             </div>
@@ -343,8 +455,10 @@
                 }
             </div>
             <div class="modal-footer">
-                <button type="button" class="btn" @onclick="() => _showImportModal = false">Cancel</button>
-                <button type="button" class="btn btn-primary" @onclick="CommitCodeImportAsync">Import into Catalog</button>
+                <button type="button" class="btn" disabled="@_isImporting" @onclick="CloseImportModal">Cancel</button>
+                <button type="button" class="btn btn-primary" disabled="@(_isImporting || string.IsNullOrWhiteSpace(_importCodeText))" @onclick="CommitCodeImportAsync">
+                    @(_isImporting ? "Importing..." : "Import into Catalog")
+                </button>
             </div>
         </div>
     </div>
@@ -361,6 +475,8 @@
     private TypeDefinition? _editingType;
     private bool _isNew;
     private bool _showSchemaPreview;
+    private bool _showDeleteConfirmModal;
+    private bool _isDeletingType;
     private string? _statusBanner;
     private bool _isErrorBanner;
 
@@ -384,6 +500,7 @@
     ];
 
     private bool _showImportModal;
+    private bool _isImporting;
     private CodeImportLanguage _importLanguage = CodeImportLanguage.Auto;
     private string _importRootName = "ImportedType";
     private string _importNamespace = string.Empty;
@@ -428,6 +545,7 @@
     private void SelectType(TypeDefinition t)
     {
         _statusBanner = null;
+        _showDeleteConfirmModal = false;
         Nav.NavigateTo($"/types/{t.Id}");
     }
 
@@ -437,10 +555,13 @@
         _editingType = new TypeDefinition
         {
             Id = source.Id,
+            Kind = source.Kind,
+            IsFlagsEnum = source.IsFlagsEnum,
             Name = source.Name,
             Namespace = source.Namespace,
             Tags = source.Tags,
             Description = source.Description,
+            EnumMembers = source.EnumMembers.Select(m => m.Clone()).ToList(),
             Properties = source.Properties.Select(p => new PropertyDefinition
             {
                 Id = p.Id,
@@ -458,9 +579,11 @@
     private void CreateNewType()
     {
         _statusBanner = null;
+        _showDeleteConfirmModal = false;
         var draft = new TypeDefinition
         {
             Id = Guid.NewGuid(),
+            Kind = TypeDefinitionKind.Object,
             Name = "NewType",
             Namespace = _selectedNamespace,
             Properties =
@@ -475,6 +598,55 @@
             ]
         };
         CloneForEditing(draft, isNew: true);
+    }
+
+    private void CreateNewEnum()
+    {
+        _statusBanner = null;
+        _showDeleteConfirmModal = false;
+        var draft = new TypeDefinition
+        {
+            Id = Guid.NewGuid(),
+            Kind = TypeDefinitionKind.Enum,
+            Name = "NewEnum",
+            Namespace = _selectedNamespace,
+            EnumMembers =
+            [
+                new EnumMemberDefinition
+                {
+                    Name = "None",
+                    Value = 0,
+                    Description = "Default value"
+                }
+            ]
+        };
+        CloneForEditing(draft, isNew: true);
+    }
+
+    private void AddEnumMember()
+    {
+        if (_editingType is null || !_editingType.IsEnum) return;
+        long nextVal = _editingType.EnumMembers.Count == 0
+            ? 0
+            : _editingType.EnumMembers[^1].Value + 1;
+        _editingType.EnumMembers.Add(new EnumMemberDefinition
+        {
+            Name = $"Value{_editingType.EnumMembers.Count + 1}",
+            Value = nextVal
+        });
+    }
+
+    private void MoveEnumMember(int index, int delta)
+    {
+        if (_editingType is null || !_editingType.IsEnum) return;
+        var target = index + delta;
+        if (target < 0 || target >= _editingType.EnumMembers.Count) return;
+        (_editingType.EnumMembers[index], _editingType.EnumMembers[target]) = (_editingType.EnumMembers[target], _editingType.EnumMembers[index]);
+    }
+
+    private void RemoveEnumMember(EnumMemberDefinition member)
+    {
+        _editingType?.EnumMembers.Remove(member);
     }
 
     private void AddProperty()
@@ -513,7 +685,27 @@
             return;
         }
 
-        if (_editingType.Properties.Any(p => string.IsNullOrWhiteSpace(p.Name)))
+        if (_editingType.IsEnum)
+        {
+            if (_editingType.EnumMembers.Any(m => string.IsNullOrWhiteSpace(m.Name)))
+            {
+                _isErrorBanner = true;
+                _statusBanner = "Every enum value must have a non-empty name.";
+                return;
+            }
+
+            var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var m in _editingType.EnumMembers)
+            {
+                if (!seenNames.Add(m.Name.Trim()))
+                {
+                    _isErrorBanner = true;
+                    _statusBanner = $"Enum value names must be unique (duplicate '{m.Name.Trim()}').";
+                    return;
+                }
+            }
+        }
+        else if (_editingType.Properties.Any(p => string.IsNullOrWhiteSpace(p.Name)))
         {
             _isErrorBanner = true;
             _statusBanner = "Every property must have a non-empty name.";
@@ -524,25 +716,50 @@
         await ReloadCatalogAsync();
         CloneForEditing(saved, isNew: false);
         _isErrorBanner = false;
-        _statusBanner = $"Saved '{saved.QualifiedName}' ({saved.Properties.Count} properties).";
+        _statusBanner = saved.IsEnum
+            ? $"Saved '{saved.QualifiedName}' ({saved.EnumMembers.Count} enum values)."
+            : $"Saved '{saved.QualifiedName}' ({saved.Properties.Count} properties).";
         Nav.NavigateTo($"/types/{saved.Id}", replace: true);
+    }
+
+    private void OpenDeleteConfirmModal()
+    {
+        if (_editingType is null || _isNew) return;
+        _showDeleteConfirmModal = true;
+    }
+
+    private void CloseDeleteConfirmModal()
+    {
+        if (_isDeletingType) return;
+        _showDeleteConfirmModal = false;
     }
 
     private async Task DeleteCurrentTypeAsync()
     {
-        if (_editingType is null || _isNew) return;
-        var (deleted, reasons) = await Catalog.DeleteTypeAsync(_editingType.Id);
-        if (!deleted)
-        {
-            _isErrorBanner = true;
-            _statusBanner = "Cannot delete type: " + string.Join(" ", reasons);
-            return;
-        }
+        if (_editingType is null || _isNew || _isDeletingType) return;
+        _isDeletingType = true;
+        StateHasChanged();
 
-        _editingType = null;
-        _statusBanner = null;
-        await ReloadCatalogAsync();
-        Nav.NavigateTo("/types");
+        try
+        {
+            var (deleted, reasons) = await Catalog.DeleteTypeAsync(_editingType.Id);
+            if (!deleted)
+            {
+                _isErrorBanner = true;
+                _statusBanner = "Cannot delete type: " + string.Join(" ", reasons);
+                return;
+            }
+
+            _editingType = null;
+            _statusBanner = null;
+            await ReloadCatalogAsync();
+            Nav.NavigateTo("/types");
+        }
+        finally
+        {
+            _isDeletingType = false;
+            _showDeleteConfirmModal = false;
+        }
     }
 
     private void OpenQuickCreateTypeModal(TypeDescriptor targetDescriptor)
@@ -581,10 +798,24 @@
 
     private void OpenImportModal()
     {
-        _importPreview = null;
-        _importLanguage = CodeImportLanguage.Auto;
-        _importNamespace = _selectedNamespace;
+        ResetImportModalState();
         _showImportModal = true;
+    }
+
+    private void CloseImportModal()
+    {
+        if (_isImporting) return;
+        _showImportModal = false;
+        ResetImportModalState();
+    }
+
+    private void ResetImportModalState()
+    {
+        _importLanguage = CodeImportLanguage.Auto;
+        _importRootName = "ImportedType";
+        _importNamespace = _selectedNamespace;
+        _importCodeText = string.Empty;
+        _importPreview = null;
     }
 
     private void OnImportLanguageChanged(ChangeEventArgs e)
@@ -630,16 +861,31 @@
 
     private async Task CommitCodeImportAsync()
     {
+        if (_isImporting) return;
+
         _importPreview = CodeTypeImporter.Import(_importCodeText, _importLanguage, BuildImportOptions());
         if (!_importPreview.Success || _importPreview.GeneratedTypes.Count == 0) return;
 
-        await Catalog.SaveImportedTypesAsync(_importPreview.GeneratedTypes);
-        await ReloadCatalogAsync();
-        var root = _importPreview.RootType!;
-        _showImportModal = false;
-        _isErrorBanner = false;
-        _statusBanner = $"Imported {_importPreview.GeneratedTypes.Count} type(s) via {_importPreview.DetectedMode}.";
-        Nav.NavigateTo($"/types/{root.Id}");
+        _isImporting = true;
+        StateHasChanged();
+
+        try
+        {
+            await Catalog.SaveImportedTypesAsync(_importPreview.GeneratedTypes);
+            await ReloadCatalogAsync();
+            var root = _importPreview.RootType!;
+            var count = _importPreview.GeneratedTypes.Count;
+            var mode = _importPreview.DetectedMode;
+            _showImportModal = false;
+            ResetImportModalState();
+            _isErrorBanner = false;
+            _statusBanner = $"Imported {count} type(s) via {mode}.";
+            Nav.NavigateTo($"/types/{root.Id}");
+        }
+        finally
+        {
+            _isImporting = false;
+        }
     }
 
     private string BuildSchemaPreview()

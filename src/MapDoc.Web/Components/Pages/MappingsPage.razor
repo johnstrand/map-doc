@@ -107,9 +107,9 @@
                 <button type="button" class="btn btn-xs btn-ghost" @onclick="() => _showCreateModal = false">✕</button>
             </div>
             <div class="modal-body">
-                @if (_types.Count == 0)
+                @if (ObjectTypes.Count == 0)
                 {
-                    <div style="color:var(--warn);">You need at least one defined Type before creating a mapping. <a href="/types">Create a Type first →</a></div>
+                    <div style="color:var(--warn);">You need at least one defined Object Type before creating a mapping. <a href="/types">Create a Type first →</a></div>
                 }
                 else
                 {
@@ -125,7 +125,7 @@
                         <div>
                             <label class="field-label">Source Base Type *</label>
                             <select class="input" @bind="_newSourceTypeId">
-                                @foreach (var t in _types)
+                                @foreach (var t in ObjectTypes)
                                 {
                                     <option value="@t.Id">@t.QualifiedName</option>
                                 }
@@ -134,7 +134,7 @@
                         <div>
                             <label class="field-label">Target Base Type *</label>
                             <select class="input" @bind="_newTargetTypeId">
-                                @foreach (var t in _types)
+                                @foreach (var t in ObjectTypes)
                                 {
                                     <option value="@t.Id">@t.QualifiedName</option>
                                 }
@@ -149,7 +149,7 @@
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn" @onclick="() => _showCreateModal = false">Cancel</button>
-                <button type="button" class="btn btn-primary" disabled="@(_types.Count == 0 || string.IsNullOrWhiteSpace(_newName))" @onclick="CreateMappingAsync">
+                <button type="button" class="btn btn-primary" disabled="@(ObjectTypes.Count == 0 || string.IsNullOrWhiteSpace(_newName))" @onclick="CreateMappingAsync">
                     Create & Launch Studio
                 </button>
             </div>
@@ -171,6 +171,8 @@
     private string _newDescription = string.Empty;
     private Guid _newSourceTypeId;
     private Guid _newTargetTypeId;
+
+    private List<TypeDefinition> ObjectTypes => _types.Where(t => !t.IsEnum).ToList();
 
     private IEnumerable<MappingDefinition> FilteredMappings => _mappings.Where(m =>
         (string.IsNullOrEmpty(_selectedNs) || string.Equals(m.Namespace, _selectedNs, StringComparison.OrdinalIgnoreCase)) &&
@@ -211,10 +213,11 @@
         _newName = "NewTransformation";
         _newNamespace = _selectedNs;
         _newDescription = string.Empty;
-        if (_types.Count > 0)
+        var candidates = ObjectTypes;
+        if (candidates.Count > 0)
         {
-            _newSourceTypeId = _types[0].Id;
-            _newTargetTypeId = _types.Count > 1 ? _types[1].Id : _types[0].Id;
+            _newSourceTypeId = candidates[0].Id;
+            _newTargetTypeId = candidates.Count > 1 ? candidates[1].Id : candidates[0].Id;
         }
         _showCreateModal = true;
     }

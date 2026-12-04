@@ -28,14 +28,20 @@ public sealed class MapDocDbContext(DbContextOptions<MapDocDbContext> options) :
         base.OnModelCreating(modelBuilder);
 
         // ==================== TypeDefinition ====================
+        var enumMembersConverter = JsonValueConverter<List<EnumMemberDefinition>>(() => []);
+        var enumMembersComparer = JsonValueComparer<List<EnumMemberDefinition>>(() => []);
+
         modelBuilder.Entity<TypeDefinition>(b =>
         {
             b.ToTable("Types");
             b.HasKey(x => x.Id);
+            b.Property(x => x.Kind).HasDefaultValue(TypeDefinitionKind.Object);
+            b.Property(x => x.IsFlagsEnum).HasDefaultValue(false);
             b.Property(x => x.Name).HasMaxLength(200).IsRequired();
             b.Property(x => x.Namespace).HasMaxLength(200);
             b.Property(x => x.Tags).HasMaxLength(500);
             b.Property(x => x.Description).HasMaxLength(4000);
+            b.Property(x => x.EnumMembers).HasConversion(enumMembersConverter).Metadata.SetValueComparer(enumMembersComparer);
             b.HasIndex(x => new { x.Namespace, x.Name });
         });
 
@@ -228,7 +234,7 @@ public sealed class MapDocDbContext(DbContextOptions<MapDocDbContext> options) :
     private static ValueConverter<T, string> JsonValueConverter<T>(Func<T> fallback) =>
         new(
             v => JsonSerializer.Serialize(v, JsonOpts),
-            v => JsonSerializer.Deserialize<T>(v, JsonOpts) ?? fallback());
+            v => string.IsNullOrWhiteSpace(v) ? fallback() : (JsonSerializer.Deserialize<T>(v, JsonOpts) ?? fallback()));
 
     private static ValueComparer<T> JsonValueComparer<T>(Func<T> fallback) =>
         new(

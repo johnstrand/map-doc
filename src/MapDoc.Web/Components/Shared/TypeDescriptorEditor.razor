@@ -4,6 +4,7 @@
             <option value="@BaseTypeKind.String">string</option>
             <option value="@BaseTypeKind.Boolean">boolean</option>
             <option value="@BaseTypeKind.Number">number</option>
+            <option value="@BaseTypeKind.Enum">enum</option>
             <option value="@BaseTypeKind.Array">array</option>
             <option value="@BaseTypeKind.Object">object</option>
         </select>
@@ -51,7 +52,7 @@
                 {
                     <option value="@CurrentOwnerType.Id">@CurrentOwnerType.QualifiedName (self-referential ↻)</option>
                 }
-                @foreach (var t in AvailableTypes.Where(x => x.Id != CurrentOwnerType?.Id))
+                @foreach (var t in AvailableTypes.Where(x => !x.IsEnum && x.Id != CurrentOwnerType?.Id))
                 {
                     <option value="@t.Id">@t.QualifiedName</option>
                 }
@@ -63,6 +64,16 @@
                     + New Type
                 </button>
             }
+        }
+        else if (Descriptor.BaseKind == BaseTypeKind.Enum)
+        {
+            <select class="input input-sm" style="min-width:190px; flex:1;" value="@(Descriptor.EnumTypeId?.ToString() ?? "")" @onchange="OnEnumTypeChanged">
+                <option value="">(Untyped Enum)</option>
+                @foreach (var t in AvailableTypes.Where(x => x.IsEnum))
+                {
+                    <option value="@t.Id">@t.QualifiedName</option>
+                }
+            </select>
         }
     </div>
 
@@ -118,6 +129,10 @@
             {
                 Descriptor.ObjectTypeId = null;
             }
+            if (kind != BaseTypeKind.Enum)
+            {
+                Descriptor.EnumTypeId = null;
+            }
             await NotifyChangedAsync();
         }
     }
@@ -150,6 +165,13 @@
     {
         var raw = e.Value?.ToString();
         Descriptor.ObjectTypeId = Guid.TryParse(raw, out var id) ? id : null;
+        await NotifyChangedAsync();
+    }
+
+    private async Task OnEnumTypeChanged(ChangeEventArgs e)
+    {
+        var raw = e.Value?.ToString();
+        Descriptor.EnumTypeId = Guid.TryParse(raw, out var id) ? id : null;
         await NotifyChangedAsync();
     }
 
